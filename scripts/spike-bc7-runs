@@ -1,0 +1,149 @@
+#!/usr/bin/env bash
+# bc7-runs: run scripts/spike-bc7 a few times and print the spread of its gate numbers
+# (p99_ms, max_ms, mp_per_s), so one lucky run is never quoted as the number.
+# usage:
+#   scripts/spike-bc7-runs            # 3 runs, one line per run plus a min/mean/max row
+#   scripts/spike-bc7-runs -n 5       # 5 runs
+#   scripts/spike-bc7-runs --json     # one JSON object, no per-run prose
+# exit: 0 all runs printed a summary, 2 bad usage, 3 a run failed or wrote no summary.
+set -uo pipefail
+
+runs=3
+json=0
+tmp=''
+usage() {
+    echo "usage: scripts/spike-bc7-runs [-n RUNS] [--json]"
+    echo "  -n, --runs N   how many times to run scripts/spike-bc7 (default: 3, max: 20)"
+    echo "  --json         emit one JSON object instead of the per-run lines"
+    echo "prints per run: run=I/N frames=N p99_ms=X max_ms=Y mp_per_s=Z exit=C"
+    echo "prints summary: min/mean/max for p99_ms, max_ms and mp_per_s across the runs"
+    echo "example: scripts/spike-bc7-runs -n 5"
+}
+trap 'if [ -n "$tmp" ]; then rm -rf "$tmp"; fi' EXIT
+
+need_value() {
+    echo "spike-bc7-runs: $1 needs a count (1-20)" >&2
+    exit 2
+}
+
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+    -h | --help)
+        usage
+        exit 0
+        ;;
+    --json) json=1; shift ;;
+    -n | --runs)
+        [ "$#" -ge 2 ] || need_value "$1"
+        runs=$2
+        shift 2
+        ;;
+    --runs=*) runs=${1#--runs=}; shift ;;
+    -n*) runs=${1#-n}; shift ;;
+    *)
+        echo "spike-bc7-runs: unknown option $1" >&2
+        exit 2
+        ;;
+    esac
+done
+case "$runs" in
+'' | *[!0-9]*) need_value "--runs" ;;
+esac
+if [ "$runs" -lt 1 ] || [ "$runs" -gt 20 ]; then need_value "--runs"; fi
+
+cd "$(dirname "$0")/.." || exit 2
+[ -x scripts/spike-bc7 ] || { echo 'spike-bc7-runs: scripts/spike-bc7 is not executable' >&2; exit 3; }
+
+tmp=$(mktemp -d) || { echo 'spike-bc7-runs: cannot create a temp dir' >&2; exit 3; }
+: >"$tmp/runs.tsv"
+
+# Pull the named key out of the spike's single summary line.
+field() {
+    printf '%s\n' "$1" | awk -v key="$2" '{
+        for (i = 1; i <= NF; i++) { split($i, kv, "="); if (kv[1] == key) { print kv[2]; exit } }
+    }'
+}
+
+i=0
+fails=0
+lines=()
+while [ "$i" -lt "$runs" ]; do
+    i=$((i + 1))
+    out=$(scripts/spike-bc7 2>/dev/null)
+    rc=$?
+    line=$(printf '%s\n' "$out" | tail -1)
+    case "$line" in
+    frames=*) ;;
+    *)
+        echo "spike-bc7-runs: run $i printed no summary line (exit $rc)" >&2
+        fails=$((fails + 1))
+        continue
+        ;;
+    esac
+    frames=$(field "$line" frames)
+    p99=$(field "$line" p99_ms)
+    max=$(field "$line" max_ms)
+    mps=$(field "$line" mp_per_s)
+    case "$frames$p99$max$mps" in
+    *[!0-9.]* | '')
+        echo "spike-bc7-runs: run $i printed a malformed summary: $line" >&2
+        fails=$((fails + 1))
+        continue
+        ;;
+    esac
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$i" "$frames" "$p99" "$max" "$mps" "$rc" >>"$tmp/runs.tsv"
+    lines+=("run $i/$runs frames=$frames p99_ms=$p99 max_ms=$max mp_per_s=$mps exit=$rc")
+    [ "$rc" -eq 0 ] || fails=$((fails + 1))
+done
+
+[ -s "$tmp/runs.tsv" ] || { echo 'spike-bc7-runs: every run failed, nothing to summarise' >&2; exit 3; }
+
+awk -F'\t' 'BEGIN { OFS = "\t" }
+    { n++; f[$2] = 1
+      for (i = 3; i <= 5; i++) { if (!(i in mn) || $i < mn[i]) mn[i] = $i
+                                 if (!(i in mx) || $i > mx[i]) mx[i] = $i
+                                 sm[i] += $i } }
+    END { if (length(f) != 1) { print "frames\t" "mixed" "\t0\t0"; exit }
+          split("p99_ms max_ms mp_per_s", k, " ")
+          for (i = 3; i <= 5; i++) printf "%s\t%.2f\t%.2f\t%.2f\n", k[i - 2], mn[i], sm[i] / n, mx[i] }' \
+    "$tmp/runs.tsv" >"$tmp/stats.tsv"
+
+frames_seen=$(awk -F'\t' '{ print $2 }' "$tmp/runs.tsv" | sort -u | head -1)
+p_mn= p_me= p_mx= m_mn= m_me= m_mx= s_mn= s_me= s_mx=
+while IFS=$'\t' read -r name mn me mx; do
+    case "$name" in
+    p99_ms) p_mn=$mn; p_me=$me; p_mx=$mx ;;
+    max_ms) m_mn=$mn; m_me=$me; m_mx=$mx ;;
+    mp_per_s) s_mn=$mn; s_me=$me; s_mx=$mx ;;
+    esac
+done <"$tmp/stats.tsv"
+
+if [ "$json" -eq 1 ]; then
+    printf '{"runs":%d,"failed":%d,"frames":%s,' "$runs" "$fails" "${frames_seen:-0}"
+    printf '"stats":{"p99_ms":{"min":%s,"mean":%s,"max":%s},' "${p_mn:-0}" "${p_me:-0}" "${p_mx:-0}"
+    printf '"max_ms":{"min":%s,"mean":%s,"max":%s},' "${m_mn:-0}" "${m_me:-0}" "${m_mx:-0}"
+    printf '"mp_per_s":{"min":%s,"mean":%s,"max":%s}},"lines":[' "${s_mn:-0}" "${s_me:-0}" "${s_mx:-0}"
+    first=1
+    for line in "${lines[@]}"; do
+        [ "$first" -eq 1 ] || printf ','
+        printf '%s' "$(printf '%s' "$line" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | awk '{printf "\"%s\"", $0}')"
+        first=0
+    done
+    printf ']}\n'
+else
+    for line in "${lines[@]}"; do printf '%s\n' "$line"; done
+    if [ -n "$p_mn" ]; then
+        printf 'frames=%s runs=%d failed=%d\n' "${frames_seen:-0}" "$runs" "$fails"
+        printf 'p99_ms   min=%s mean=%s max=%s\n' "$p_mn" "$p_me" "$p_mx"
+        printf 'max_ms   min=%s mean=%s max=%s\n' "$m_mn" "$m_me" "$m_mx"
+        printf 'mp_per_s min=%s mean=%s max=%s\n' "$s_mn" "$s_me" "$s_mx"
+    else
+        printf 'frames=mixed runs=%d failed=%d\n' "$runs" "$fails"
+    fi
+fi
+
+if [ "$fails" -gt 0 ]; then
+    echo "spike-bc7-runs: $fails of $runs runs failed" >&2
+    exit 3
+fi
+exit 0

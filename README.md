@@ -79,6 +79,12 @@ scripts/spike-bc7
 No options. It prints `frames=600 p99_ms=X max_ms=Y mp_per_s=Z`, writes `build/spike-bc7/frames.txt`, and opens the spike window on `DISPLAY` (falling back to Xvfb when `:1` cannot open one).
 
 ```sh
+scripts/spike-bc7-runs
+```
+
+`-n N` (default 3, max 20) repeats `scripts/spike-bc7` and prints one line per run plus the min/mean/max of `p99_ms`, `max_ms` and `mp_per_s`; `--json` emits one object instead. About 20 s per run. It exits 3 when a run fails its gate or prints no summary line, so one lucky run is never quoted as the number.
+
+```sh
 scripts/spike-video
 ```
 
