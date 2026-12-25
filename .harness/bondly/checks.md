@@ -23,9 +23,11 @@ Checked by the plan's author against source. **No independent reviewer ran.** On
 | Right and middle mouse buttons reach Blood | correct | `scripts/check-host buttons` under `xvfb-run`: XTest buttons 2 and 3 down/up are logged with no stray left press |
 | The desktop scale follows `Xft.dpi` | correct | `Xft.dpi: 135` gives `scale_100k=140625` (1.40625); unset gives 1.0 |
 | Files can be dragged out to another app | correct | a registered XDND target receives the `file:///...` URI and `finished=1`; with no target `drag_files` returns false |
+| `Event.Restart` marks the first frame | incorrect | it arrives with `Loaded`, 4.5-4.9 s before the first frame; the `time-pos ≥ 250 ms` guard stays as the reveal signal |
+| A dropped full-screen toggle is retried | correct | `--drop-full 1`: `full-drop` → `full-retry` at +1 s → `full-apply` +174-234 ms; three green runs |
 | Zoom, launch and memory targets | unresolved | No code exists |
 
-Counts: 15 correct (1 after a fix), 4 incorrect, 1 unresolved.
+Counts: 16 correct (1 after a fix), 5 incorrect, 1 unresolved.
 
 `bc7-spike` verdict: go. `upload_bc7` takes a square page chain, smallest level first, with mips stopping at 4 px, so the join step must shape pages. The patch also makes mailbox the default present mode, with a Fifo fallback.
 

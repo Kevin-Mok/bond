@@ -8,7 +8,7 @@ Every photo you keep is a piece of your life parked on a disk you will open twic
 
 The name is the relation. Blood is the language; the bond is what you have with the files.
 
-> **Status: spikes, no viewer.** 2026-12-25: `bc7-spike` go (600 tiles, p99 6.5-7.8 ms, 36-37 MP/s on one thread), `glide-spike` fallback (tiles snap; fades and scaling stay), `video-spike` pass (mpv inside bond's window for 30 s with no blank frame), host patches pass (right/middle buttons, `Xft.dpi` scale, drag out). bvid's `Screen.resize`/`hide`/`show` and `Event.Restart` land in the bump. No viewer yet: 22 card stubs wait for their ported Rust tests. Design and cards: [plans/bondly.md](plans/bondly.md).
+> **Status: spikes, no viewer.** 2026-12-25: `bc7-spike` go (600 tiles, p99 6.5-7.8 ms, 36-37 MP/s on one thread), `glide-spike` fallback (tiles snap; fades and scaling stay), `video-spike` pass (mpv inside bond's window for 30 s with no blank frame), host patches pass (right/middle buttons, `Xft.dpi` scale, drag out). bvid's `Screen.resize`/`hide`/`show` and `Event.Restart` are vendored (bvid `711b45f`); Restart lands ~4.5 s before the first frame, so the halfway picture covers the gap. No viewer yet: 22 card stubs wait for their ported Rust tests. Design and cards: [plans/bondly.md](plans/bondly.md).
 >
 > `bond` is the working name. Code identifiers, this directory, the plan file and the GitHub repository keep `bondly` until the rename card runs.
 
