@@ -1,0 +1,52 @@
+--- a/pkg/ui/host/abi.blood
++++ b/pkg/ui/host/abi.blood
+@@ -476,6 +476,9 @@
+     fn window_display(host: u64, mut out: [ui.DisplayMetrics]) -> u64 = "blood_ui_window_display"
+     fn set_ui_scale(host: u64, scale_milli: u64) -> u64 = "blood_ui_set_ui_scale"
+     fn ui_scale(host: u64) -> f32 = "blood_ui_ui_scale"
++    /// The X11 window id the host already holds, so an app can put a child window (a video) inside
++    /// its own window. Zero on Wayland, macOS, Windows, headless shells and closed handles.
++    fn x11_id(host: u64) -> u64 = "blood_ui_x11_id"
+ 
+     // --- Capability-gated (return 0 cleanly when their `CAP_*` bit is unset) ---
+     fn register_hotkey(host: u64, id: u64, key_code: u64, mods: u64) -> u64 = "blood_ui_register_hotkey"
+--- a/pkg/ui/window/shell.blood
++++ b/pkg/ui/window/shell.blood
+@@ -170,6 +170,13 @@
+ @budget(max_heap_allocs: 0)
+ pub fn Window.host_handle(sh: ui.Window) -> u64 { sh.core.host_handle() }
+ 
++/// The X11 window id behind this window: the parent a video's child window hangs from.
++/// Zero on Wayland, macOS, Windows, headless shells and closed handles.
++pub fn Window.x11_id(sh: ui.Window) -> u64 needs { ui.WindowHost } {
++    if sh.core.host_handle() == 0u64 { return 0u64 }
++    ui.WindowHost.x11_id(sh.core.host_handle())
++}
++
+ /// Whether this shell's host advertises capability bit `bit` (`CAP_*`).
+ @budget(max_heap_allocs: 0)
+ pub fn Window.has_cap(sh: ui.Window, bit: u64) -> bool { sh.caps.has(bit) }
+--- a/pkg/ui/linux/shell_linux.c
++++ b/pkg/ui/linux/shell_linux.c
+@@ -2252,6 +2252,13 @@
+     return ui_scale_of(s);
+ }
+ 
++// The toplevel X11 window's id, so an app can hang a video's child window inside its own window.
++uint64_t blood_ui_x11_id(uint64_t host) {
++    BORROW_SHELL(s, host);
++    if (!s || s->dead || s->kind != UI_SURFACE_XCB || !s->xcb || !s->xwin) return 0uLL;
++    return (uint64_t)s->xwin;
++}
++
+ // Capability-gated hooks (return 0 cleanly while their UI_CAP_* bits are unset on Linux).
+ uint64_t blood_ui_register_hotkey(uint64_t host, uint64_t id, uint64_t key_code, uint64_t mods) {
+     (void)host; (void)id; (void)key_code; (void)mods; return 0u;
+@@ -2651,6 +2658,7 @@
+     if (host != 0) errno = ENOSYS;
+     return 1.0f;
+ }
++uint64_t blood_ui_x11_id(uint64_t host) { (void)host; return 0uLL; }
+ uint64_t blood_ui_register_hotkey(uint64_t host, uint64_t id, uint64_t key_code, uint64_t mods) {
+     (void)host; (void)id; (void)key_code; (void)mods; return 0u;
+ }

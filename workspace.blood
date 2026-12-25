@@ -1,8 +1,10 @@
 Workspace {
     toolchain: "0.0.22"
-    // Ours, then Blood's own packages, which scripts/vendor copies into pkg/.
+    // Ours, then Blood's own packages, which scripts/vendor copies into pkg/. `pkg/bvnative` is
+    // bvid's native player, copied at a pinned commit, never edited here.
     members: [
         "core", "native", "app",
+        "pkg/bvnative",
         "pkg/abi", "pkg/ui", "pkg/ui/authority", "pkg/ui/doc", "pkg/ui/handoff", "pkg/ui/render_plan", "pkg/ui/tokens", "pkg/verify",
     ]
 }

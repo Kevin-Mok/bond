@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 # Copies the Blood packages this project uses from .ref/blood (tag v0.0.22) into the git-ignored pkg/,
-# then applies every patches/ui/*.patch. They must be workspace members: Blood refuses the window
-# package's C code when it is fetched instead.
+# and bvid's player from its pinned commit into pkg/bvnative, then applies every patches/ui/*.patch.
+# They must be workspace members: Blood refuses the window package's C code when it is fetched instead.
 set -euo pipefail
 case "${1:-}" in -h|--help) echo "usage: scripts/vendor   (makes pkg/ if it is missing or from another version)"; exit 0 ;; '') ;; *) echo "error: unknown option $1" >&2; exit 2 ;; esac
 cd "$(dirname "$0")/.."
 want=v0.0.22
+# bvid's native player, pinned. BVID_REPO lets a checkout elsewhere be used; the commit is fixed.
+bvid=88dd19de8bbf2667d639fe83a0516b116be6ae99
+bvid_repo=${BVID_REPO:-/home/kevin/coding/vid-backend-blood}
 
 apply_patches() {
   shopt -s nullglob
@@ -15,14 +18,20 @@ apply_patches() {
   done
 }
 
-if [ "$(cat pkg/.version 2>/dev/null)" = "$want" ] && [ -d pkg/ui ]; then
+if [ "$(cat pkg/.version 2>/dev/null)" = "$want" ] && [ -d pkg/ui ] \
+   && [ "$(cat pkg/bvnative/.bvid 2>/dev/null)" = "$bvid" ]; then
   apply_patches
   exit 0
 fi
 have=$(git -C .ref/blood describe --tags --exact-match 2>/dev/null || true)
 [ "$have" = "$want" ] || { echo "error: .ref/blood is not at $want. Run: git clone --depth 1 -b $want https://github.com/anomalyco/blood.git .ref/blood" >&2; exit 1; }
-rm -rf pkg.new; mkdir pkg.new
+[ "$(git -C "$bvid_repo" rev-parse "$bvid^{commit}" 2>/dev/null || true)" = "$bvid" ] \
+  || { echo "error: $bvid_repo does not hold bvid commit $bvid" >&2; exit 1; }
+rm -rf pkg.new; mkdir -p pkg.new/bvnative
 git -C .ref/blood archive "$want" pkg/{abi,ui,ui/authority,ui/doc,ui/handoff,ui/render_plan,ui/tokens,verify} | tar x -C pkg.new --strip-components=1
 echo "$want" > pkg.new/.version
+# Read-only copy of bvid's native/ (player, screen, lock) as the package bvnative. Never edited here.
+git -C "$bvid_repo" archive "$bvid" native | tar x -C pkg.new/bvnative --strip-components=1
+echo "$bvid" > pkg.new/bvnative/.bvid
 rm -rf pkg; mv pkg.new pkg
 apply_patches

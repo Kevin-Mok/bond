@@ -1,4 +1,5 @@
-/// `bondnative`: the only package that talks to C. JPEG, HEIF, halving and BC7 live in `shim.c`.
+/// `bondnative`: the only package that talks to C. JPEG, HEIF, halving and BC7 live in `shim.c`,
+/// and so does the X11 control for an embedded video's child window.
 Package {
     name: "bondnative"
     version: "0.1.0"
@@ -7,7 +8,10 @@ Package {
         linux: Link {
             c_sources: ["shim.c", "third_party/bc7enc16/bc7enc16.c"]
             include_dirs: ["third_party/bc7enc16"]
-            libs: ["turbojpeg", "heif", "m"]
+            // The video's X11 calls in shim.c. A build without this define (scripts/spike-bc7's
+            // fixture generator) compiles them out.
+            c_flags: ["-DBOND_X11=1"]
+            libs: ["turbojpeg", "heif", "m", "X11"]
         }
     }
 }

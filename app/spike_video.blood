@@ -1,0 +1,499 @@
+/// `video-spike`: one mpv player drawing into a child X11 window inside a Bondly window, with the
+/// plan's 44 pt controls bar below it, the halfway picture until the player reports `Loaded`, and a
+/// full screen mode that hides the bar after 2 s and grows the video into its place. It logs every
+/// key and every geometry change with a timestamp, so `scripts/spike-video` can gate the run.
+namespace bondly.spike_video
+
+const DIR: str = "build/spike-video"
+const W_PT: f32 = 1280.0
+const H_PT: f32 = 720.0
+/// The plan's controls bar height, in points.
+const BAR_PT: f32 = 44.0
+const BAR_HIDE_MS: u64 = 2000u64
+const FRAME_NS: u64 = 16666667u64
+/// The halfway picture's size: a stand-in for Fondly's instant first picture.
+const HALF_W: u64 = 480u64
+const HALF_H: u64 = 270u64
+/// The same size as `u32`, for the state's defaults (a field default must be a closed value).
+const HALF_WPX: u32 = 480u32
+const HALF_HPX: u32 = 270u32
+/// `ui.engine.EV_KEY`: a non-printing key went down in a window that has focus.
+const EV_KEY: u32 = 7u32
+/// `ui.engine.EV_TEXT`: a printable key, with its Unicode scalar in `b`.
+const EV_TEXT: u32 = 8u32
+const EVENTS: u64 = 64u64
+const TITLE: str = "bondly video spike"
+const BG: (u8, u8, u8) = (12u8, 13u8, 16u8)
+const BAR_BG: (u8, u8, u8) = (24u8, 27u8, 34u8)
+const SEEK_BG: (u8, u8, u8) = (96u8, 102u8, 116u8)
+
+/// What a key may do: toggle full screen, or end the run.
+@derive(Copy, Eq) pub enum Msg { Full, Quit }
+
+/// Everything one frame draws, all plain bits so the scene can copy it each frame.
+@derive(Copy) pub struct Spike {
+    pic: ui.ImageId
+    /// The run's clock, in milliseconds; the app owns it, the engine does not.
+    now_ms: u64 = 0u64
+    /// True once mpv reported `Loaded`.
+    loaded: bool = false
+    /// True once mpv configured its video output: before that its window is black, so the
+    /// halfway picture stays on until a real frame can replace it.
+    vo_ready: bool = false
+    /// True while full screen is asked for.
+    full: bool = false
+    /// When the bar hides after entering full screen; 0 while not full screen.
+    hide_at_ms: u64 = 0u64
+    /// The video area's pixel size, so the halfway picture fills it like a first picture.
+    vw: u32 = HALF_WPX
+    vh: u32 = HALF_HPX
+    /// The number of a video's position and length, in milliseconds, for the bar's time label.
+    pos_ms: u64 = 0u64
+    dur_ms: u64 = 0u64
+    /// Set by `Msg.Full`; the loop asks the window to toggle and logs it.
+    toggle_host: bool = false
+    quit: bool = false
+}
+
+/// The bar's rule: shown unless full screen, then hidden two seconds after it starts.
+pub fn bar_shown(full: bool, now_ms: u64, hide_at_ms: u64) -> bool {
+    if !full { return true }
+    hide_at_ms == 0u64 || now_ms < hide_at_ms
+}
+
+/// The video's pixel height: the window's, less the controls bar while it is shown.
+pub fn video_h(win_h: u32, bar: bool) -> u32 {
+    let bar_px: u32 = if bar { BAR_PT.to_u32() } else { 0u32 }
+    if win_h > bar_px { win_h - bar_px } else { 1u32 }
+}
+
+/// A position or length as minutes and seconds, e.g. `0:03`.
+pub fn clock(ms: u64) -> str {
+    let secs = ms / 1000u64
+    let m = secs / 60u64
+    let s = secs % 60u64
+    let out: str = ""
+    std.text.push_u64(mut out, m)
+    out.push(":")
+    if s < 10u64 { out.push("0") }
+    std.text.push_u64(mut out, s)
+    out
+}
+
+fn push_u(mut s: str, name: str, v: u64) {
+    s.push(name)
+    std.text.push_u64(mut s, v)
+}
+
+fn on_off(on: bool) -> str {
+    if on { "1" } else { "0" }
+}
+
+/// The geometry a frame shows.
+@derive(Copy, Eq) pub struct Shape {
+    w: u32
+    h: u32
+    bar: bool
+    full: bool
+}
+
+/// The line the script reads a geometry change from.
+pub fn geom_line(t_ms: u64, g: Shape) -> str {
+    let s: str = "geom t="
+    std.text.push_u64(mut s, t_ms)
+    push_u(mut s, " w=", g.w.to_u64())
+    push_u(mut s, " h=", g.h.to_u64())
+    s.push(" bar=")
+    s.push(on_off(g.bar))
+    s.push(" full=")
+    s.push(on_off(g.full))
+    s
+}
+
+/// The line the script counts keys from.
+pub fn key_line(t_ms: u64, a: i64, mods: u64) -> str {
+    let s: str = "key t="
+    std.text.push_u64(mut s, t_ms)
+    s.push(" a=")
+    std.text.push_i64(mut s, a)
+    push_u(mut s, " mods=", mods)
+    s
+}
+
+/// One log line. A closed stdout drops it; the run still reports on stderr.
+fn say(s: str) needs { std.sys.Stdio } {
+    let b = std.bytes.of_str(s)
+    if try { std.sys.Stdio.write_out(b.view_of())?; true } catch { std.sys.IoError { .. } => false } { return }
+    std.sys.Stdio.eprintln("spike: a log line was lost")
+}
+
+/// The halfway picture: eight saturated stripes with every other band halved, so a sample of it
+/// never looks like an empty screen.
+fn half_picture() -> Vec<u8> {
+    let px: Vec<u8> = Vec.with_capacity<u8>(HALF_W * HALF_H * 4u64)
+    let pal: [u8; 24] = [255u8, 0u8, 0u8, 0u8, 200u8, 40u8, 20u8, 90u8, 255u8, 255u8, 220u8, 40u8,
+                         40u8, 200u8, 120u8, 220u8, 60u8, 200u8, 90u8, 100u8, 110u8, 245u8, 245u8, 250u8]
+    for y in 0..HALF_H {
+        for x in 0..HALF_W {
+            let k = ((x / 30u64) * 3u64) % 24u64
+            let dim = (y / 22u64) % 2u64 == 1u64
+            let r = (pal[k].to_u32() / (if dim { 2u32 } else { 1u32 })).to_u8()
+            let g = (pal[k + 1u64].to_u32() / (if dim { 2u32 } else { 1u32 })).to_u8()
+            let b = (pal[k + 2u64].to_u32() / (if dim { 2u32 } else { 1u32 })).to_u8()
+            px.push(r)
+            px.push(g)
+            px.push(b)
+            px.push(255u8)
+        }
+    }
+    px
+}
+
+fn style_bg(mut v: ui.View<Msg>, rgb: (u8, u8, u8), pad: f32) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(rgb.0, rgb.1, rgb.2, 1.0))
+        pad: ui.Insets.all(pad)
+    })
+}
+
+/// The video's rectangle (left to mpv's child window), and the controls bar below it. All sizes in
+/// points; the X11 host holds one point to one pixel.
+fn draw(s: Spike, mut v: ui.View<Msg>) {
+    let root_st = style_bg(mut v, BG, 0.0)
+    let vid_st = style_bg(mut v, (0u8, 0u8, 0u8), 0.0)
+    let bar_st = style_bg(mut v, BAR_BG, 10.0)
+    let seek_st = style_bg(mut v, SEEK_BG, 0.0)
+    let time = "${clock(s.pos_ms)} / ${clock(s.dur_ms)}"
+    v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: root_st }) { mut v =>
+        v.key(ui.KeyIn.Char { ch: 102u32 }, ui.Mods {}, Msg.Full)
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Quit)
+        v.col("video", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: vid_st }) { mut v =>
+            // mpv's child window covers this rectangle once it has a picture; until then the app
+            // draws the halfway picture itself.
+            if !s.vo_ready {
+                v.image("halfway", ui.Size { w: s.vw.to_f32(), h: s.vh.to_f32() }, s.pic)
+            }
+        }
+        if bar_shown(s.full, s.now_ms, s.hide_at_ms) {
+            v.row("bar", ui.Box { w: .Fill, h: .Fixed { pt: BAR_PT }, gap: 14.0, align: .Center, justify: .Start, style: bar_st }) { mut v =>
+                v.label("▶")
+                v.rect("seek", ui.Box { w: .Fixed(260.0), h: .Fixed(6.0), style: seek_st })
+                v.label(time)
+                v.label("vol 100%")
+            }
+        }
+    }
+}
+
+fn on(mut s: Spike, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Full => {
+            s.full = !s.full
+            s.hide_at_ms = if s.full { s.now_ms + BAR_HIDE_MS } else { 0u64 }
+            s.toggle_host = true
+        }
+        .Quit => { s.quit = true; cmds.quit() }
+    }
+    move cmds
+}
+
+/// Starts mpv on `clip`, drawing into `win` (a child window of the Bondly window).
+fn open_player(win: u64, clip: str) -> Option<bvnative.Player> needs { bvnative.MpvSys, std.sys.Stdio } {
+    let opts: Vec<(str, str)> = [
+        ("config", "no"),
+        ("terminal", "no"),
+        ("idle", "yes"),
+        ("vo", "gpu-next"),
+        ("gpu-api", "vulkan"),
+        ("vulkan-swap-mode", "mailbox"),
+        ("hwdec", "nvdec"),
+        ("hwdec-extra-frames", "1"),
+        ("wid", "$win"),
+        ("osc", "no"),
+        ("input-default-bindings", "no"),
+        ("input-vo-keyboard", "no"),
+        ("input-cursor-passthrough", "yes"),
+        ("keep-open", "yes"),
+        ("loop-file", "inf"),
+    ]
+    let p = try { bvnative.Player.open(opts.view_of())? } catch {
+        bvnative.MpvError { what, code } => {
+            say("spike: mpv rejected $what ($code)\n")
+            return Option<bvnative.Player>.None
+        }
+        std.Malformed { .. } => {
+            say("spike: mpv options could not be passed\n")
+            return Option<bvnative.Player>.None
+        }
+    }
+    try { p.command(["loadfile", clip.clone()])? } catch {
+        bvnative.MpvError { what, code } => {
+            say("spike: mpv refused the file ($what $code)\n")
+            p.close()
+            return Option<bvnative.Player>.None
+        }
+        std.Malformed { .. } => {
+            say("spike: the file name could not be passed\n")
+            p.close()
+            return Option<bvnative.Player>.None
+        }
+    }
+    Option<bvnative.Player>.Some { value: p }
+}
+
+/// mpv's `time-pos` and `duration` as milliseconds, for the bar's time label.
+fn pos_ms(p: bvnative.Player) -> u64 needs { bvnative.MpvSys } {
+    let secs = std.num.parse_f64(p.get("time-pos") ?? "0") ?? 0.0
+    if secs <= 0.0 { 0u64 } else { (secs * 1000.0 + 0.5).to_u64() }
+}
+
+fn dur_ms(p: bvnative.Player) -> u64 needs { bvnative.MpvSys } {
+    let secs = std.num.parse_f64(p.get("duration") ?? "0") ?? 0.0
+    if secs <= 0.0 { 0u64 } else { (secs * 1000.0 + 0.5).to_u64() }
+}
+
+const MPV_LOCK: str = "playing.lock"
+
+/// bvid's lock folder and file, so the wallpaper pauses while this player runs.
+fn lock_dir() -> str needs { std.sys.Env } {
+    let runtime = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
+    if runtime.is_empty() { "${std.sys.temp_dir()}/bvid" } else { "$runtime/bvid" }
+}
+
+fn run() -> u8 needs { ui.WindowHost, bondnative.BondSys, bvnative.XSys, bvnative.MpvSys, bvnative.LockSys, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env, std.Unsafe } {
+    let clip = "$DIR/clip.mp4"
+    let seconds: u64 = 30u64
+    let args = std.os.args()
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a = args[i].clone()
+        if a == "--clip" && i + 1u64 < args.len() { clip = args[i + 1u64].clone(); i += 1u64 }
+        if a == "--seconds" && i + 1u64 < args.len() {
+            seconds = (try { std.text.parse_u64(args[i + 1u64])? } catch { std.Malformed { .. } => 30u64, std.Overflow { .. } => 30u64 })
+            i += 1u64
+        }
+        i += 1u64
+    }
+    // XInitThreads must run before any Xlib connection exists: the player's own connection runs
+    // on other threads.
+    if !bondnative.x11_init() {
+        say("spike: no X11 display for the video helper\n")
+        return 3u8
+    }
+    let sh = ui.Window.open(W_PT, H_PT, TITLE, .Dark, .Standard {})
+    defer sh.close()
+    if !sh.is_open() {
+        say("spike: the window did not open\n")
+        return 2u8
+    }
+    let xid = ui.Window.x11_id(sh)
+    if xid == 0u64 {
+        say("spike: this host exposed no X11 window id\n")
+        return 3u8
+    }
+    let screen = try { bvnative.Screen.open()? } catch { bvnative.NoDisplay { .. } => {
+        say("spike: no X11 display for the player's window\n")
+        return 3u8
+    } }
+    // The X server holds the window's client size; a resize never waits for a frame readback.
+    let (w0, h0) = match bondnative.x11_size(xid) {
+        .Some(p) => p
+        .None => (W_PT.to_u32(), H_PT.to_u32())
+    }
+    // mpv's own window goes inside this one. It stays mapped, but is placed a full video height
+    // above the window's top until the player has a picture: X11 clips it away, and mpv maps its
+    // child at once instead of waiting for a parent that appears later.
+    let vh0 = video_h(h0, true)
+    let win = bvnative.Screen.child(screen, xid, 0, 0i32 - vh0.to_i32(), w0, vh0)
+    if win == 0u64 {
+        say("spike: the child window was not made\n")
+        bvnative.Screen.close(screen)
+        return 4u8
+    }
+    say("spike: window=0x$xid child=$win\n")
+    let img = sh.upload_image(half_picture().view_of(), HALF_W, HALF_H)
+    let player = open_player(win, clip)
+    let .Some(p) = player else {
+        bvnative.Screen.close(screen)
+        return 5u8
+    }
+    let lock = {
+        let dir = lock_dir()
+        let _ = try { std.sys.Fs.make_dir_all(dir)?; true } catch { std.sys.IoError { .. } => false }
+        let path: str = "$dir/$MPV_LOCK"
+        (try bvnative.Lock.shared(path)).ok()
+    }
+    let start = std.perf.now_ns()
+    let sc = ui.Scene.open<Msg>(4096u64, W_PT, H_PT)
+    sc.prefer(.Full)
+    let text = ui.OutlineText {}
+    let ev = std.buf.filled<ui.engine.HostEvent>(EVENTS, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
+    let st = Spike { pic: img }
+    let child: u64 = 0u64
+    let last_w: u32 = 0u32
+    let last_h: u32 = 0u32
+    let last_bar = false
+    let mid = false
+    let f: u64 = 0u64
+    let keys: u64 = 0u64
+    loop {
+        let now = std.perf.now_ns()
+        let t = (now - start) / 1000000u64
+        st.now_ms = t
+        // mpv's events: `Loaded` swaps the halfway picture for the video, a shutdown ends the run.
+        loop {
+            match p.next_event() {
+                .None => break
+                .Loaded => {
+                    if !st.loaded {
+                        st.loaded = true
+                        say("loaded t=$t\n")
+                        let vo = p.get("vo-configured") ?? "no"
+                        let cur = p.get("current-vo") ?? "none"
+                        let vw = p.get("width") ?? "0"
+                        let vh = p.get("height") ?? "0"
+                        let hd = p.get("hwdec-current") ?? "none"
+                        say("player t=$t vo-configured=$vo current-vo=$cur width=$vw height=$vh hwdec=$hd\n")
+                    }
+                }
+                .Ended { failed } => {
+                    say("ended t=$t failed=${on_off(failed)}\n")
+                }
+                .Shutdown => {
+                    say("shutdown t=$t\n")
+                    st.quit = true
+                }
+                .Other => {}
+            }
+        }
+        st.pos_ms = pos_ms(p)
+        st.dur_ms = dur_ms(p)
+        match bondnative.x11_size(xid) {
+            .Some(p2) => {
+                let (sw, sh2) = p2
+                st.vw = sw
+                st.vh = video_h(sh2, bar_shown(st.full, t, st.hide_at_ms))
+            }
+            .None => {}
+        }
+        sc.input_with(mut st, .Tick { now_ns: f * FRAME_NS }, draw, on)
+        // The bar's 2 s timer and the time label live in the app, so ask for a frame every tick.
+        sc.invalidate()
+        let kind = sc.step_with(st, mut sh, text, draw)
+        if !(kind is ui.engine.FrameKind.Idle) {
+            let _ = sh.present(mut sc, kind, sc.wants_frame())
+        }
+        let open = {
+            let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0u64, EVENTS)
+            let live = sh.poll_inputs_with(0u64, mut into, mut sc, mut st, text, draw, on)
+            for k in 0..EVENTS {
+                let e = into[k]
+                // A printable key arrives as `EV_TEXT` with its scalar in `b`; the arrows and
+                // editing keys arrive as `EV_KEY` with their wire code in `a`.
+                if e.kind == EV_KEY {
+                    keys += 1u64
+                    say("${key_line(t, e.a.to_i64(), e.mods.to_u64())} src=key\n")
+                } else if e.kind == EV_TEXT && e.b > 0 {
+                    keys += 1u64
+                    say("${key_line(t, e.b.to_i64(), e.mods.to_u64())} src=text\n")
+                }
+                into[k] = ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
+            }
+            live
+        }
+        // Ask the native host to toggle full screen, then resize the video into its new place.
+        if st.toggle_host {
+            sh.fullscreen()
+            st.toggle_host = false
+            say("full t=$t on=${on_off(st.full)}\n")
+        }
+        let bar = bar_shown(st.full, t, st.hide_at_ms)
+        if bar != last_bar {
+            say("bar t=$t on=${on_off(bar)}\n")
+            last_bar = bar
+        }
+        match bondnative.x11_size(xid) {
+            .Some(win_size) => {
+                let (bw, bh) = win_size
+                let vh = video_h(bh, bar)
+                if bw != last_w || vh != last_h {
+                    let _ = bondnative.x11_resize(win, bw, vh)
+                    // Off the top until the player has a picture; X11 clips it away.
+                    let dy: i32 = if st.vo_ready { 0i32 } else { 0i32 - vh.to_i32() }
+                    let _ = bondnative.x11_move(win, 0, dy)
+                    if child != 0u64 {
+                        let _ = bondnative.x11_resize(child, bw, vh)
+                        let _ = bondnative.x11_move(child, 0, 0)
+                    }
+                    last_w = bw
+                    last_h = vh
+                    say("${geom_line(t, Shape { w: bw, h: vh, bar: bar, full: st.full })} win-w=$bw win-h=$bh\n")
+                }
+            }
+            .None => {}
+        }
+        // mpv puts its own window inside the one made here, and replaces it when its output
+        // reconfigures: follow the current child and keep it at the video area's size.
+        if last_w > 0u32 {
+            match bondnative.x11_child(win) {
+                .Some(c) => {
+                    if c != child {
+                        child = c
+                        let _ = bondnative.x11_resize(child, last_w, last_h)
+                        let _ = bondnative.x11_move(child, 0, 0)
+                        say("child t=$t id=$c\n")
+                    }
+                }
+                .None => {}
+            }
+        }
+        // mpv reports `Loaded` long before its first frame reaches the screen: the output
+        // reports configured almost at once, but its clock only moves once frames are consumed.
+        // Until that clock has run a quarter second, the halfway picture covers the area.
+        if st.loaded && !st.vo_ready {
+            let vo = p.get("vo-configured") ?? "no"
+            if vo == "yes" && st.pos_ms >= 250u64 {
+                st.vo_ready = true
+                let _ = bondnative.x11_move(win, 0, 0)
+                say("video t=$t on=1 pos=${st.pos_ms}\n")
+            }
+        }
+        // Content that mpv drops or a player that falls behind are what the plan needs to know.
+        if !mid && t >= 20_000u64 {
+            mid = true
+            let dropped = p.get("frame-drop-count") ?? "0"
+            let dec_dropped = p.get("decoder-frame-drop-count") ?? "0"
+            let pos = p.get("time-pos") ?? "0"
+            say("run t=$t pos=$pos dropped=$dropped decoder_dropped=$dec_dropped\n")
+        }
+        if !open || st.quit || t >= seconds * 1000u64 { break }
+        if kind is ui.engine.FrameKind.Idle {
+            std.time.sleep(std.time.millis(4))
+        }
+        f += 1u64
+    }
+    let t_end = (std.perf.now_ns() - start) / 1000000u64
+    say("end t=$t_end keys=$keys\n")
+    // A run that ends must give the player, the lock and the window back, in that order.
+    say("closing t=$t_end\n")
+    // Put the video window away before anything else is torn down.
+    let _ = bondnative.x11_hide(win)
+    // Ask mpv to quit first, so its threads end before the handle is destroyed.
+    let _ = try { p.command(["quit"])?; true } catch { bvnative.MpvError { .. } => false, std.Malformed { .. } => false }
+    p.close()
+    say("closed player t=$t_end\n")
+    if lock is .Some(l) { l.release() }
+    bvnative.Screen.close(screen)
+    say("closed screen t=$t_end\n")
+    sh.release_image(img)
+    say("closed rest t=$t_end\n")
+    0u8
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide {
+        ui.WindowHost, bondnative.BondSys, bvnative.XSys, bvnative.MpvSys, bvnative.LockSys, std.Unsafe
+    } {
+        run()
+    }
+}

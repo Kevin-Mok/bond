@@ -108,3 +108,78 @@ int32_t bond_bc7(const uint8_t *rgba, size_t n, uint32_t w, uint32_t h, uint8_t 
     }
     return 0;
 }
+
+/* X11 window control for the video player's child window: mpv's own window hangs inside the
+ * window Bondly made for it, and nothing in bvid's Screen can resize, move or hide it yet.
+ * `BOND_X11` is set by the package's Linux link, so a build of this file without it (the bc7
+ * fixture generator) needs no X11 symbols. One connection, opened and used only on the UI
+ * thread; XInitThreads goes first because the player's connection runs on other threads. */
+#if defined(BOND_X11)
+#include <X11/Xlib.h>
+
+static Display *bond_x11_display;
+
+static Display *bond_x11_open(void) {
+    if (bond_x11_display) return bond_x11_display;
+    if (!XInitThreads()) return NULL;
+    bond_x11_display = XOpenDisplay(NULL);
+    return bond_x11_display;
+}
+
+int32_t bond_x11_init(void) { return bond_x11_open() ? 0 : 2; }
+
+int32_t bond_x11_resize(uint64_t win, uint32_t w, uint32_t h) {
+    Display *d = bond_x11_open();
+    if (!d || win == 0u || w == 0u || h == 0u) return 2;
+    XResizeWindow(d, (Window)win, w, h);
+    XSync(d, False);
+    return 0;
+}
+
+int32_t bond_x11_move(uint64_t win, int32_t x, int32_t y) {
+    Display *d = bond_x11_open();
+    if (!d || win == 0u) return 2;
+    XMoveWindow(d, (Window)win, x, y);
+    XSync(d, False);
+    return 0;
+}
+
+int32_t bond_x11_unmap(uint64_t win) {
+    Display *d = bond_x11_open();
+    if (!d || win == 0u) return 2;
+    XUnmapWindow(d, (Window)win);
+    XSync(d, False);
+    return 0;
+}
+
+/* A window's client size in pixels. The X server holds it, so a resize reaches us without a
+ * frame-size readback. `out` stays 0 when the window is gone. */
+int32_t bond_x11_size(uint64_t win, uint32_t *w, uint32_t *h) {
+    if (!w || !h) return 2;
+    *w = 0u;
+    *h = 0u;
+    Display *d = bond_x11_open();
+    if (!d || win == 0u) return 2;
+    XWindowAttributes a;
+    if (!XGetWindowAttributes(d, (Window)win, &a)) return 3;
+    *w = (uint32_t)a.width;
+    *h = (uint32_t)a.height;
+    return 0;
+}
+
+/* The first child of `parent`, where mpv puts its own window; `out` stays 0 when there is none. */
+int32_t bond_x11_child(uint64_t parent, uint64_t *out) {    if (!out) return 2;
+    *out = 0u;
+    Display *d = bond_x11_open();
+    if (!d || parent == 0u) return 2;
+    Window root = 0, parent_of = 0, *children = NULL;
+    unsigned int n = 0;
+    if (!XQueryTree(d, (Window)parent, &root, &parent_of, &children, &n)) return 3;
+    if (children) {
+        if (n > 0u) *out = (uint64_t)children[0];
+        XFree(children);
+    }
+    return n > 0u ? 0 : 1;
+}
+#endif
+

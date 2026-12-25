@@ -1,0 +1,213 @@
+#!/usr/bin/env bash
+# video-spike: build the clip and the app, run it for 30 s on :1 (i3), send keys, toggle full
+# screen once after 10 s, sample a shot about every second, record the GPU's memory before,
+# during and after, and print one summary line. Exit 0 only when the spike's gate holds.
+set -uo pipefail
+case "${1:-}" in
+-h | --help)
+    echo "usage: scripts/spike-video   (writes build/spike-video and prints one line)"
+    echo "prints: seconds=30 shots=N blank=0 keys=K bars=ok gpu_mb=A/B/C"
+    echo "gate: blank=0, keys >= 3, the bar present before full screen and gone 2 s after, the video area resized, shot.png written"
+    exit 0
+    ;;
+'') ;;
+*)
+    echo "error: unknown option $1" >&2
+    exit 2
+    ;;
+esac
+cd "$(dirname "$0")/.."
+out=build/spike-video
+mkdir -p "$out/shots"
+export PATH="$HOME/.blood/bin:$PATH" BLOOD_CC="${BLOOD_CC:-$PWD/scripts/cc}"
+fail() { echo "error: $1" >&2; exit 1; }
+say() { echo "$*"; }
+
+# 1. Vendor (including bvid's player at its pinned commit), then the synthetic clip and the app.
+scripts/vendor || fail "scripts/vendor"
+ffmpeg -y -hide_banner -loglevel error \
+    -f lavfi -i "testsrc2=size=1920x1080:rate=60" -t 5 \
+    -c:v libx264 -preset ultrafast -pix_fmt yuv420p "$out/clip.mp4" \
+    || fail "ffmpeg could not make the clip"
+blood build bondly.spike_video.main -o "$out/spike-video" || fail "blood build"
+
+# 2. The run's display. mpv needs a real X server with a window manager; :1 is i3's.
+display=:1
+xdpyinfo -display "$display" >/dev/null 2>&1 || fail "$display is not an X display (the spike needs the real desktop)"
+gpu() { nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits 2>/dev/null | head -1 | tr -d ' '; }
+gpu_before=$(gpu)
+[ -n "$gpu_before" ] || fail "nvidia-smi gave no memory figure"
+
+rm -rf "$out"/shots/* "$out"/shot.png "$out"/bar.png "$out"/app.log
+DISPLAY=$display "$out/spike-video" --clip "$out/clip.mp4" --seconds 30 >"$out/app.log" 2>&1 &
+pid=$!
+# Anything still running when the script stops leaves a fullscreen window behind; close it.
+cleanup() { [ -n "${pid:-}" ] && kill "$pid" 2>/dev/null || true; }
+trap cleanup EXIT
+
+# 3. The window is up when xdotool finds it; then the run's clock starts here.
+wid=""
+for _ in $(seq 1 100); do
+    wid=$(DISPLAY=$display xdotool search --name "bondly video spike" 2>/dev/null | head -1)
+    [ -n "$wid" ] && break
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.1
+done
+[ -n "$wid" ] || { tail -20 "$out/app.log" >&2; fail "the spike window never appeared"; }
+DISPLAY=$display xdotool windowraise "$wid" >/dev/null 2>&1 || true
+DISPLAY=$display xdotool windowactivate --sync "$wid" >/dev/null 2>&1 || true
+DISPLAY=$display xdotool windowfocus --sync "$wid" >/dev/null 2>&1 || true
+t0=$(date +%s%N)
+
+# 4. Keys: three or more at different times, and one full screen toggle after 10 s. A key that the
+#    window did not get is sent again straight to it (XSendEvent) once.
+key_at() { # at_ms keysym
+    local at=$1 sym=$2
+    local now_ms=$((( $(date +%s%N) - t0) / 1000000))
+    local wait_ms=$((at - now_ms))
+    [ "$wait_ms" -gt 0 ] && sleep "$(awk -v ms="$wait_ms" 'BEGIN{printf "%.3f", ms/1000}')"
+    local before after tries
+    before=$(grep -c '^key ' "$out/app.log" 2>/dev/null || true)
+    DISPLAY=$display xdotool key --clearmodifiers --delay 40 "$sym" >/dev/null 2>&1 || true
+    # A frame may still be in flight when a fullscreen toggle reconfigured the window.
+    tries=0
+    while :; do
+        sleep 0.3
+        after=$(grep -c '^key ' "$out/app.log" 2>/dev/null || true)
+        [ "${after:-0}" -gt "${before:-0}" ] && break
+        tries=$((tries + 1))
+        [ "$tries" -lt 5 ] || break
+    done
+    if [ "${after:-0}" -eq "${before:-0}" ]; then
+        DISPLAY=$display xdotool key --window "$wid" --clearmodifiers --delay 40 "$sym" >/dev/null 2>&1 || true
+        sleep 0.5
+        after=$(grep -c '^key ' "$out/app.log" 2>/dev/null || true)
+        [ "${after:-0}" -gt "${before:-0}" ] || echo "warning: key $sym (at $at ms) did not reach the app" >&2
+    fi
+}
+
+# 5. A shot about every second, cropped to the window; the top (window height less the bar) is
+#    the video's area, whether the bar is showing or not.
+shot() { # index
+    local i=$1 geom wx wy ww wh vw vh
+    geom=$(DISPLAY=$display xwininfo -id "$wid" 2>/dev/null) || return 1
+    wx=$(sed -n 's/^  Absolute upper-left X:  //p' <<<"$geom")
+    wy=$(sed -n 's/^  Absolute upper-left Y:  //p' <<<"$geom")
+    ww=$(sed -n 's/^  Width: //p' <<<"$geom")
+    wh=$(sed -n 's/^  Height: //p' <<<"$geom")
+    [ -n "$ww" ] && [ -n "$wh" ] || return 1
+    # A Vulkan surface's pixels are not in the window's X pixmap, so grab the screen region the
+    # window covers. x11grab reads the framebuffer, which keeps a sample well under a second.
+    DISPLAY=$display ffmpeg -hide_banner -loglevel error -f x11grab \
+        -video_size "${ww}x${wh}" -i "$display+${wx:-0},${wy:-0}" -frames:v 1 \
+        -y "$out/shots/$(printf '%03d' "$i").png" 2>/dev/null || return 1
+    printf '%s %s\n' "$ww" "$wh"
+    return 0
+}
+
+# 6. Sample the video area's spread: a flat colour is a blank sample. The halfway picture and the
+#    clip's moving test pattern both have a wide spread.
+stddev() { # png w h
+    convert "$1" -crop "$2x$3+0+0" +repage -colorspace gray -format '%[fx:standard_deviation]' info: 2>/dev/null
+}
+
+gpu_during=""
+shots=0
+blank=0
+blank_at=""
+bar_px=0
+bar_px_gone=0
+n=0
+while :; do
+    kill -0 "$pid" 2>/dev/null || break
+    n=$((n + 1))
+    # About one sample a second, on the run's own clock.
+    now_ms=$((( $(date +%s%N) - t0) / 1000000))
+    due_ms=$((n * 1000 - 300))
+    [ "$due_ms" -gt "$now_ms" ] && sleep "$(awk -v ms="$((due_ms - now_ms))" 'BEGIN{printf "%.3f", ms/1000}')"
+    [ "$n" -eq 4 ] && key_at 4000 Right
+    [ "$n" -eq 10 ] && key_at 10000 f
+    [ "$n" -eq 18 ] && key_at 18000 space
+    [ "$n" -eq 26 ] && key_at 26000 Up
+    [ "$n" -eq 15 ] && gpu_during=$(gpu)
+    if read -r ww wh < <(shot "$n"); then
+        shots=$((shots + 1))
+        vh=$(( ${wh:-0} - 44 ))
+        [ "$vh" -gt 16 ] || vh=${wh:-0}
+        f="$out/shots/$(printf '%03d' "$n").png"
+        spread=$(stddev "$f" "${ww:-1}" "$vh")
+        low=$(awk -v s="${spread:-1}" 'BEGIN{ print (s < 0.02 || s == "") ? 1 : 0 }')
+        if [ "$low" -eq 1 ]; then
+            blank=$((blank + 1))
+            [ -z "$blank_at" ] && blank_at=$n
+            echo "warning: shot $n looks blank (spread ${spread:-none})" >&2
+        fi
+        # The bar's own pixels: a dark band below a bright video area means the controls are
+        # there; a band as bright as the video means the video covers its place.
+        vmean=$(convert "$f" -crop "${ww:-1}x${vh}+0+0" +repage -colorspace gray -format '%[fx:mean]' info: 2>/dev/null)
+        bmean=$(convert "$f" -crop "${ww:-1}x44+0+${vh}" +repage -colorspace gray -format '%[fx:mean]' info: 2>/dev/null)
+        ratio=$(awk -v b="${bmean:-0}" -v v="${vmean:-0}" 'BEGIN{ if (v < 0.01) v = 0.01; printf "%.3f", b / v }')
+        bar_kind=other
+        awk -v r="$ratio" 'BEGIN{ exit !(r < 0.6) }' && bar_kind=present
+        awk -v r="$ratio" 'BEGIN{ exit !(r > 0.85) }' && bar_kind=gone
+        [ "$bar_kind" = present ] && bar_px=$(( ${bar_px:-0} + 1 ))
+        [ "$bar_kind" = gone ] && bar_px_gone=$(( ${bar_px_gone:-0} + 1 ))
+        echo "$n $now_ms ${ww}x${wh} $ratio $bar_kind" >> "$out/shots.txt"
+        # One windowed shot with the controls bar, and one full screen shot, for human review.
+        [ "$n" -eq 7 ] && cp "$f" "$out/bar.png" 2>/dev/null || true
+        [ "$n" -eq 20 ] && cp "$f" "$out/shot.png" 2>/dev/null || true
+    fi
+    # Twenty-eight samples: the app stops itself at 30 s, and a sample after that would catch
+    # a closed window rather than the video.
+    [ "$n" -ge 28 ] && break
+done
+
+# The app stops itself at 30 s. A player that does not let go is killed, and reported.
+close=ok
+if kill -0 "$pid" 2>/dev/null; then
+    for _ in $(seq 1 10); do
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 0.5
+    done
+fi
+if kill -0 "$pid" 2>/dev/null; then
+    close=hung
+    kill -9 "$pid" 2>/dev/null || true
+    echo "warning: the app did not exit after 30 s; killed it" >&2
+fi
+rc=0
+wait "$pid" || rc=$?
+pid=""
+trap - EXIT
+[ "$rc" -eq 0 ] || [ "$close" = hung ] || { tail -20 "$out/app.log" >&2; fail "the spike app exited $rc"; }
+[ -s "$out/shot.png" ] || fail "no shot.png was written"
+[ -s "$out/bar.png" ] || fail "no bar.png was written"
+
+# 7. The summary from the app's own log.
+keys=$(grep -E '^key ' "$out/app.log" 2>/dev/null | sed -n -E 's/^key t=[0-9]+ a=(-?[0-9]+).*/\1/p' | sort -u | wc -l | tr -d ' ')
+full_t=$(sed -n -E 's/^full t=([0-9]+) on=1$/\1/p' "$out/app.log" | head -1)
+bar_on_before=$(awk -F'[ =]' '/^full t=/{exit} /^bar t=/{ if ($5 == 1) found = 1 } END { print found + 0 }' "$out/app.log")
+gone_t=$(awk -F'[ =]' -v f="${full_t:-0}" '/^bar t=/{ if (!done && $5 == 0 && $3 >= f + 2000 && $3 <= f + 3500) { print $3; done = 1 } }' "$out/app.log")
+geom_n=$(grep -c '^geom ' "$out/app.log" 2>/dev/null || true)
+geom_h=$(grep -E '^geom ' "$out/app.log" 2>/dev/null | sed -n -E 's/^geom t=[0-9]+ w=[0-9]+ h=([0-9]+).*/\1/p' | sort -u | wc -l | tr -d ' ')
+sleep 1
+gpu_after=$(gpu)
+loaded=$(sed -n -E 's/^loaded t=([0-9]+)$/\1/p' "$out/app.log" | head -1)
+child=$(sed -n -E 's/^child t=[0-9]+ id=([0-9]+)$/\1/p' "$out/app.log" | head -1)
+
+bars=bad
+if [ "${bar_on_before:-0}" -eq 1 ] && [ -n "${full_t:-}" ] && [ -n "${gone_t:-}" ] \
+   && [ "${bar_px:-0}" -ge 3 ] && [ "${bar_px_gone:-0}" -ge 3 ]; then
+    bars=ok
+fi
+say "seconds=30 shots=$shots blank=$blank keys=$keys bars=$bars gpu_mb=${gpu_before}/${gpu_during:-none}/${gpu_after}"
+say "loaded_ms=${loaded:-none} full_t=${full_t:-none} bar_gone_t=${gone_t:-none} geom_lines=${geom_n:-0} geom_heights=${geom_h:-0} mpv_child=${child:-none} close=$close bar_shots=${bar_px:-0}/${bar_px_gone:-0}" >&2
+
+# 8. The gate.
+bad=0
+[ "$blank" -eq 0 ] || { echo "error: $blank blank sample(s) (first at shot ${blank_at:-none})" >&2; bad=1; }
+[ "${keys:-0}" -ge 3 ] || { echo "error: $keys key(s) reached the app, need 3" >&2; bad=1; }
+[ "$bars" = ok ] || { echo "error: the controls bar was not present before full screen and gone 2 s after" >&2; bad=1; }
+[ "${geom_h:-0}" -ge 2 ] || { echo "error: the video area kept one height; no geometry change" >&2; bad=1; }
+[ "$shots" -ge 10 ] || { echo "error: only $shots shots" >&2; bad=1; }
+[ "$bad" -eq 0 ] || exit 1
