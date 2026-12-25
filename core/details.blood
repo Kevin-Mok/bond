@@ -1,18 +1,113 @@
-/// Lengths and item counts, ported from Fondly's `src/details.rs` (without `request`). Stub: the `details` card fills it in.
+/// Lengths and item counts for the list, ported from Fondly's `src/details.rs` (without
+/// `request`). Card `details`.
 namespace bondcore
 
-pub fn probe_length(path: str) -> Option<u32> {
-    .None
+/// How long `ffprobe` may take before it is killed.
+priv const LIMIT_NS: u64 = 5_000_000_000u64
+
+/// The extensions Length covers besides every video.
+priv const AUDIO_EXT: [str; 6] = ["mp3", "m4a", "flac", "wav", "ogg", "opus"]
+
+/// Seconds, from `ffprobe`. Killed after 5 seconds. `.None` when it cannot be read.
+pub fn probe_length(path: str) -> Option<u32> needs { std.sys.Process } {
+    let cmd: std.sys.Command = std.sys.command("ffprobe")
+    std.sys.arg(mut cmd, "-v")
+    std.sys.arg(mut cmd, "error")
+    std.sys.arg(mut cmd, "-show_entries")
+    std.sys.arg(mut cmd, "format=duration")
+    std.sys.arg(mut cmd, "-of")
+    std.sys.arg(mut cmd, "default=nw=1:nk=1")
+    std.sys.arg(mut cmd, "-i")
+    std.sys.arg(mut cmd, path.clone())
+    std.sys.timeout(mut cmd, LIMIT_NS)
+    let out: std.sys.Output = try { std.sys.Process.run(cmd)? } catch {
+        std.sys.IoError { .. } => return .None,
+        std.sys.Nonzero { .. } => return .None,
+    }
+    let seconds: f64 = try { std.num.parse_f64(out.stdout.trim())? } catch {
+        std.Malformed { .. } => return .None,
+    }
+    if !seconds.is_finite() || seconds < 0.0 {
+        return .None
+    }
+    .Some(seconds.floor().to_u32())
 }
 
-pub fn count_items(dir: str) -> Option<u64> {
-    .None
+/// Entries whose name does not start with a dot. `.None` when the folder cannot be listed.
+pub fn count_items(dir: str) -> Option<u64> needs { std.sys.Fs } {
+    let listed: Vec<std.sys.DirEntry> = try { std.sys.Fs.list(dir)? } catch {
+        std.sys.IoError { .. } => return .None,
+    }
+    let count: u64 = 0
+    for item in listed {
+        if !item.name.starts_with(".") {
+            count += 1
+        }
+    }
+    .Some(count)
 }
 
+/// "12:34" or "1:02:03".
 pub fn length_label(seconds: u32) -> str {
-    ""
+    let hours: u32 = seconds / 3600u32
+    let minutes: u32 = seconds % 3600u32 / 60u32
+    let secs: u32 = seconds % 60u32
+    let tail: str = if secs < 10u32 { "0$secs" } else { "$secs" }
+    if hours > 0u32 {
+        let mid: str = if minutes < 10u32 { "0$minutes" } else { "$minutes" }
+        "$hours:$mid:$tail"
+    } else {
+        "$minutes:$tail"
+    }
 }
 
+/// What the visible rows still need. Empty in the grid and while both columns are off.
 pub fn wanted(s: State) -> Vec<Ask> {
-    Vec.new()
+    if !(s.layout is Layout.List) {
+        return Vec.new()
+    }
+    let length: bool = s.columns.contains(.Length)
+    let items: bool = s.columns.contains(.Items)
+    if !length && !items {
+        return Vec.new()
+    }
+    let len: u64 = s.entries.len()
+    let start: u64 = std.num.min(s.visible.0, len)
+    let end: u64 = std.num.max(std.num.min(s.visible.1, len), start)
+    let asks: Vec<Ask> = Vec.new()
+    for i in start..end {
+        let entry: Entry = s.entries[i].clone()
+        if s.details.contains_str(entry.path.clone()) {
+            continue
+        }
+        if entry.kind is .Folder {
+            if items {
+                asks.push(Ask.Items(entry.path.clone()))
+            }
+        } else if entry.kind is .Video {
+            if length {
+                asks.push(Ask.Length(entry.path.clone()))
+            }
+        } else if entry.kind is .Other {
+            if length && audio(entry.name.clone()) {
+                asks.push(Ask.Length(entry.path.clone()))
+            }
+        }
+    }
+    asks
+}
+
+/// True for the audio files Length covers; videos are covered by their kind.
+priv fn audio(name: str) -> bool {
+    let dot: u64 = std.text.rfind(name, ".") ?? return false
+    if dot == 0u64 || dot + 1u64 == name.len {
+        return false
+    }
+    let ext: str = std.text.ascii_lower_str(name[dot + 1u64..].clone())
+    for want in AUDIO_EXT {
+        if ext == want {
+            return true
+        }
+    }
+    false
 }

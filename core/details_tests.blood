@@ -1,0 +1,115 @@
+namespace bondcore
+
+/// One entry with the fields the list cares about.
+priv fn details_entry(name: str, kind: Kind) -> Entry {
+    Entry { path: name.clone(), name: name.clone(), kind, mtime: 1, taken: 1, size: 1 }
+}
+
+/// The columns every list shows before the user turns on Length or Items.
+priv fn details_columns() -> Vec<Column> {
+    let columns: Vec<Column> = Vec.new()
+    columns.push(.Name)
+    columns.push(.Ext)
+    columns.push(.Modified)
+    columns.push(.Created)
+    columns.push(.Size)
+    columns
+}
+
+/// A list of `entries` showing `visible`, in the given columns and layout.
+priv fn details_state(move entries: Vec<Entry>, move columns: Vec<Column>, layout: Layout) -> State {
+    let len: u64 = entries.len()
+    State {
+        dir: "/tmp/bondly-details",
+        cell: 200.0,
+        visible: (0u64, len),
+        win: (0.0, 0.0),
+        view: PhotoView { zoom: 1.0, pan: (0.0, 0.0), quarter_turns: 0 },
+        entries,
+        columns,
+        layout,
+    }
+}
+
+test "length_label_cases" {
+    assert length_label(0) == "0:00"
+    assert length_label(9) == "0:09"
+    assert length_label(60) == "1:00"
+    assert length_label(754) == "12:34"
+    assert length_label(3600) == "1:00:00"
+    assert length_label(3723) == "1:02:03"
+}
+
+test "length_of_the_fixture_video" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("length")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let video: str = std.path.join(root.clone(), "one-keyframe.mp4")
+        let cmd: std.sys.Command = std.sys.command("ffmpeg")
+        std.sys.arg(mut cmd, "-y")
+        std.sys.arg(mut cmd, "-v")
+        std.sys.arg(mut cmd, "error")
+        std.sys.arg(mut cmd, "-f")
+        std.sys.arg(mut cmd, "lavfi")
+        std.sys.arg(mut cmd, "-i")
+        std.sys.arg(mut cmd, "testsrc2=size=160x90:rate=25")
+        std.sys.arg(mut cmd, "-t")
+        std.sys.arg(mut cmd, "4")
+        std.sys.arg(mut cmd, "-c:v")
+        std.sys.arg(mut cmd, "mpeg4")
+        std.sys.arg(mut cmd, "-q:v")
+        std.sys.arg(mut cmd, "5")
+        std.sys.arg(mut cmd, "-pix_fmt")
+        std.sys.arg(mut cmd, "yuv420p")
+        std.sys.arg(mut cmd, video.clone())
+        let _made: std.sys.Output = std.sys.Process.run(cmd)?
+        assert probe_length(video.clone()) == .Some(4)
+        let missing: str = std.path.join(root, "missing.mp4")
+        assert probe_length(missing) == .None
+    }
+}
+
+test "items_skip_dotfiles" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("items")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        std.sys.write_text(std.path.join(root.clone(), "a.txt"), "a")?
+        std.sys.write_text(std.path.join(root.clone(), "b.jpg"), "b")?
+        std.sys.write_text(std.path.join(root.clone(), ".env"), "c")?
+        std.sys.Fs.make_dir_all(std.path.join(root.clone(), "sub"))?
+        std.sys.Fs.make_dir_all(std.path.join(root.clone(), ".hidden"))?
+        assert count_items(root.clone()) == .Some(3)
+        assert count_items(std.path.join(root, "missing")) == .None
+    }
+}
+
+test "columns_off_do_no_work" {
+    let folder: Entry = details_entry("album", .Folder)
+    let video: Entry = details_entry("a.mp4", .Video)
+    let audio: Entry = details_entry("b.mp3", .Other)
+    let photo: Entry = details_entry("c.jpg", .Image)
+    let entries: Vec<Entry> = Vec.new()
+    entries.push(folder.clone())
+    entries.push(video.clone())
+    entries.push(audio.clone())
+    entries.push(photo.clone())
+    let s: State = details_state(move entries, move details_columns(), .List)
+    assert wanted(s).is_empty()
+
+    s.columns.push(.Length)
+    assert wanted(s) == [Ask.Length(video.path.clone()), Ask.Length(audio.path.clone())]
+    s.details.insert(video.path.clone(), Detail.Length(.Some(12)))
+    assert wanted(s) == [Ask.Length(audio.path.clone())]
+
+    s.columns.push(.Items)
+    assert wanted(s) == [Ask.Items(folder.path.clone()), Ask.Length(audio.path.clone())]
+
+    s.visible = (3u64, 4u64)
+    assert wanted(s).is_empty()
+
+    s.visible = (0u64, s.entries.len())
+    s.layout = .Grid
+    assert wanted(s).is_empty()
+}
