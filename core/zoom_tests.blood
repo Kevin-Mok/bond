@@ -1,0 +1,127 @@
+namespace bondcore
+
+/// A viewer position, written out because `pan` has no default.
+priv fn zview(zoom: f32, pan: (f32, f32), quarter_turns: u8) -> PhotoView {
+    PhotoView {
+        zoom: zoom,
+        pan: pan,
+        quarter_turns: quarter_turns,
+    }
+}
+
+/// The fit position, which every test starts from.
+priv fn zfit() -> PhotoView {
+    zview(1.0, (0.0, 0.0), 0)
+}
+
+/// Displayed image size in points, from the documented `PhotoView` rule alone.
+priv fn zshown(v: PhotoView, win: (f32, f32), img: (f32, f32)) -> (f32, f32) {
+    let iw: f32 = if v.quarter_turns % 2 == 1 { img.1 } else { img.0 }
+    let ih: f32 = if v.quarter_turns % 2 == 1 { img.0 } else { img.1 }
+    let fit: f32 = std.f32.min(win.0 / iw, win.1 / ih)
+    (fit * v.zoom * iw, fit * v.zoom * ih)
+}
+
+/// The window point that shows the same image pixel before and after.
+priv fn zunder_pointer(
+    v: PhotoView,
+    next: PhotoView,
+    p: (f32, f32),
+    win: (f32, f32),
+    img: (f32, f32),
+) -> (f32, f32) {
+    let d0: (f32, f32) = zshown(v, win, img)
+    let d1: (f32, f32) = zshown(next, win, img)
+    let ux: f32 = (p.0 - win.0 / 2.0 - v.pan.0) / d0.0
+    let uy: f32 = (p.1 - win.1 / 2.0 - v.pan.1) / d0.1
+    (
+        win.0 / 2.0 + next.pan.0 + ux * d1.0,
+        win.1 / 2.0 + next.pan.1 + uy * d1.1,
+    )
+}
+
+priv fn zapprox(a: f32, b: f32) -> bool {
+    std.f32.abs(a - b) < 0.01
+}
+
+test "twenty_steps_there_and_back" {
+    let max: f32 = 8_000.0
+    let cell: f32 = 200.0
+    for _ in 0..20 {
+        cell = step(cell, true, max)
+    }
+    assert cell < max
+    for _ in 0..20 {
+        cell = step(cell, false, max)
+    }
+    assert std.f32.abs(cell - 200.0) < 0.01
+}
+
+test "step_stops_at_min_and_max" {
+    assert step(96.0, false, 8_000.0) == 96.0
+    assert step(96.0 * 0.4, false, 8_000.0) == 96.0
+    assert step(700.0, true, 700.0) == 700.0
+    assert step(1_000.0, true, 700.0) == 700.0
+    assert step(700.0, false, 700.0) == 700.0 / 1.2
+}
+
+test "zoom_keeps_the_point_under_the_pointer" {
+    let win: (f32, f32) = (1_000.0, 800.0)
+    let img: (f32, f32) = (1_000.0, 800.0)
+    let p: (f32, f32) = (700.0, 600.0)
+    let before: PhotoView = zfit()
+    let after: PhotoView = zoom_at(before, 1.5, p, win, img)
+    let moved: (f32, f32) = zunder_pointer(before, after, p, win, img)
+    assert zapprox(moved.0, p.0)
+    assert zapprox(moved.1, p.1)
+}
+
+test "pan_never_leaves_empty_space" {
+    let win: (f32, f32) = (800.0, 600.0)
+    let img: (f32, f32) = (4_000.0, 3_000.0)
+    let turns: Vec<u8> = Vec.new()
+    turns.push(0u8)
+    turns.push(1u8)
+    let points: Vec<(f32, f32)> = Vec.new()
+    points.push((0.0, 0.0))
+    points.push((800.0, 600.0))
+    points.push((800.0, 0.0))
+    points.push((0.0, 600.0))
+    for t in turns {
+        let v: PhotoView = zview(1.0, (0.0, 0.0), t)
+        assert v.pan == (0.0, 0.0)
+        for p in points {
+            v = zoom_at(v, 1.6, p, win, img)
+            let d: (f32, f32) = zshown(v, win, img)
+            let limit_x: f32 = std.f32.max((d.0 - win.0) / 2.0, 0.0)
+            let limit_y: f32 = std.f32.max((d.1 - win.1) / 2.0, 0.0)
+            assert std.f32.abs(v.pan.0) <= limit_x + 0.01
+            assert std.f32.abs(v.pan.1) <= limit_y + 0.01
+        }
+    }
+}
+
+test "odd_quarter_turns_swap_width_and_height" {
+    let win: (f32, f32) = (1_000.0, 800.0)
+    let img: (f32, f32) = (640.0, 480.0)
+    let swapped: (f32, f32) = (480.0, 640.0)
+    let p: (f32, f32) = (700.0, 600.0)
+    let turned: PhotoView = zoom_at(zview(1.0, (0.0, 0.0), 1), 1.5, p, win, img)
+    let plain: PhotoView = zoom_at(zfit(), 1.5, p, win, swapped)
+    assert zapprox(turned.zoom, plain.zoom)
+    assert zapprox(turned.pan.0, plain.pan.0)
+    assert zapprox(turned.pan.1, plain.pan.1)
+    let a: PhotoView = actual_size(zview(1.0, (0.0, 0.0), 1), win, img, 1.0)
+    let b: PhotoView = actual_size(zfit(), win, swapped, 1.0)
+    assert zapprox(a.zoom, b.zoom)
+}
+
+test "actual_size_is_one_image_pixel_per_device_pixel" {
+    let win: (f32, f32) = (1_000.0, 800.0)
+    let img: (f32, f32) = (4_000.0, 3_000.0)
+    let v: PhotoView = actual_size(zfit(), win, img, 2.0)
+    let d: (f32, f32) = zshown(v, win, img)
+    let device_per_image: f32 = d.0 / img.0 * 2.0
+    assert zapprox(device_per_image, 1.0)
+    assert v.pan == (0.0, 0.0)
+}

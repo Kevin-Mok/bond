@@ -1,14 +1,68 @@
-/// Zoom math, ported from Fondly's `src/zoom.rs` (without `want_for`). Stub: the `zoom-math` card fills it in.
+/// Zoom math, ported from Fondly's `src/zoom.rs` (without `want_for`).
 namespace bondcore
 
+/// Upright image size in points: an odd quarter turn swaps the sides.
+priv fn zturned(img: (f32, f32), quarter_turns: u8) -> (f32, f32) {
+    if quarter_turns % 2 == 1 { (img.1, img.0) } else { img }
+}
+
+/// Scale that fits the upright image inside the window at `zoom` 1.0.
+priv fn zfit_scale(win: (f32, f32), dims: (f32, f32)) -> f32 {
+    std.f32.min(win.0 / dims.0, win.1 / dims.1)
+}
+
+/// One zoom step: x1.2 or /1.2, clamped to 96..=max.
 pub fn step(cell: f32, up: bool, max: f32) -> f32 {
-    0.0
+    let next: f32 = if up { cell * 1.2 } else { cell / 1.2 }
+    std.f32.clamp(next, 96.0, std.f32.max(max, 96.0))
 }
 
+/// A pan axis after zooming: `offset` along the axis, never showing empty space when the
+/// image is larger than the window.
+priv fn zpanned(before: f32, after: f32, at: f32, half_win: f32, pan: f32) -> f32 {
+    if before <= 0.0 {
+        return 0.0
+    }
+    // The image point under the pointer, in units of the displayed image.
+    let u: f32 = (at - half_win - pan) / before
+    let raw: f32 = at - half_win - u * after
+    let limit: f32 = std.f32.max((after - half_win * 2.0) / 2.0, 0.0)
+    std.f32.clamp(raw, -limit, limit)
+}
+
+/// Zooms by `factor`, keeping the image point under `pointer` still.
 pub fn zoom_at(v: PhotoView, factor: f32, pointer: (f32, f32), win: (f32, f32), img: (f32, f32)) -> PhotoView {
-    v
+    let dims: (f32, f32) = zturned(img, v.quarter_turns)
+    let fit: f32 = zfit_scale(win, dims)
+    let zoom: f32 = v.zoom * factor
+    let pan_x: f32 = zpanned(
+        fit * v.zoom * dims.0,
+        fit * zoom * dims.0,
+        pointer.0,
+        win.0 / 2.0,
+        v.pan.0,
+    )
+    let pan_y: f32 = zpanned(
+        fit * v.zoom * dims.1,
+        fit * zoom * dims.1,
+        pointer.1,
+        win.1 / 2.0,
+        v.pan.1,
+    )
+    PhotoView {
+        zoom: zoom,
+        pan: (pan_x, pan_y),
+        quarter_turns: v.quarter_turns,
+    }
 }
 
+/// One image pixel per device pixel.
 pub fn actual_size(v: PhotoView, win: (f32, f32), img: (f32, f32), scale: f32) -> PhotoView {
-    v
+    let dims: (f32, f32) = zturned(img, v.quarter_turns)
+    let fit: f32 = zfit_scale(win, dims)
+    PhotoView {
+        zoom: 1.0 / (fit * scale),
+        pan: (0.0, 0.0),
+        quarter_turns: v.quarter_turns,
+    }
 }
