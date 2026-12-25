@@ -1,27 +1,276 @@
-/// Marks, the tile menu, delete and rescan, from `state.rs`. Stub: the `state-marks` card fills it in.
+/// Marks, the tile menu, delete and rescan, from `state.rs`. Card `state-marks`.
 namespace bondcore
 
+/// Marks or unmarks tile `index` and makes it the anchor. A folder is only selected.
 pub fn toggle_mark(mut s: State, index: u64) {
+    select(mut s, index)
+    s.anchor = s.selected
+    let entry: Entry = s.entries.get_cloned(s.selected) ?? return
+    if entry.kind is Kind.Folder {
+        return
+    }
+    let path: str = entry.path.clone()
+    match marked_at(s, path) {
+        .Some(at) => unmark(mut s, at),
+        .None => {
+            s.marked.push(path)
+            sync_marks(mut s)
+        },
+    }
 }
 
+/// Marks every file from the anchor to `index`, then selects `index`.
 pub fn mark_to(mut s: State, index: u64) {
+    if s.entries.len() == 0 {
+        return
+    }
+    let last: u64 = s.entries.len() - 1
+    let at: u64 = std.num.min<u64>(index, last)
+    let anchor: u64 = std.num.min<u64>(s.anchor, last)
+    let from: u64 = std.num.min<u64>(anchor, at)
+    let to: u64 = std.num.max<u64>(anchor, at)
+    let k: u64 = from
+    while k <= to {
+        let entry: Entry = s.entries.get_cloned(k) ?? break
+        if !(entry.kind is Kind.Folder) && !s.marked.contains(entry.path.clone()) {
+            s.marked.push(entry.path.clone())
+        }
+        k = k + 1
+    }
+    sync_marks(mut s)
+    select(mut s, at)
 }
 
+/// Marks every file in the folder, in entry order. Folders are never marked.
 pub fn mark_all(mut s: State) {
+    let all: Vec<str> = Vec.new()
+    for i in 0..s.entries.len() {
+        let entry: Entry = s.entries.get_cloned(i) ?? continue
+        if !(entry.kind is Kind.Folder) {
+            all.push(entry.path.clone())
+        }
+    }
+    s.marked = all
 }
 
+/// Opens the tile menu for entry `index` at a point in window points. Grid only.
 pub fn open_menu(mut s: State, index: u64, at: (f32, f32)) {
+    s.menu = .None
+    if !(s.screen is Screen.Grid) || index >= s.entries.len() {
+        return
+    }
+    select(mut s, index)
+    s.menu = .Some(Menu { at: index, x: at.0, y: at.1 })
 }
 
+/// Opens the delete dialog: the viewer's photo, else the marked files, else the selected file.
+///
+/// A picker never deletes a file, and a folder is never asked about.
 pub fn ask_delete(mut s: State) {
+    if s.pick.is_some() {
+        return
+    }
+    if s.screen is Screen.Viewer {
+        match usable_path(s, s.selected) {
+            .Some(path) => ask_about(mut s, path),
+            .None => {}
+        }
+    } else if s.marked.len() > 0 {
+        let paths: Vec<str> = Vec.new()
+        for i in 0..s.marked.len() {
+            paths.push(s.marked[i].clone())
+        }
+        s.confirm_delete = .Some(paths)
+    } else {
+        match usable_path(s, s.selected) {
+            .Some(path) => ask_about(mut s, path),
+            .None => {}
+        }
+    }
 }
 
+/// Sends the files the delete dialog is about to the app, which trashes them and answers
+/// with [`trash_result`]. The paths are kept, not the indices: the listing may reorder.
 pub fn confirm_delete(mut s: State) -> Vec<Effect> {
-    Vec.new()
+    let effects: Vec<Effect> = Vec.new()
+    let paths: Vec<str> = match s.confirm_delete.clone() {
+        .Some(paths) => paths,
+        .None => return effects,
+    }
+    s.confirm_delete = .None
+    effects.push(Effect.Trash { paths: paths.clone() })
+    effects
 }
 
+/// Removes the trashed files from the listing, or sets the error the app reported.
 pub fn trash_result(mut s: State, paths: [str], error: str) {
+    if error.len > 0 {
+        s.error = .Some(trash_failed(paths, error))
+        return
+    }
+    let gone: Vec<u64> = Vec.new()
+    for i in 0..paths.len() {
+        match marks_index_of(s, paths[i].clone()) {
+            .Some(at) => gone.push(at),
+            .None => {}
+        }
+    }
+    if gone.len() == 0 {
+        return
+    }
+    gone.sort()
+    let last: u64 = gone[gone.len() - 1]
+    // The entry after the last one removed, with the ones before it already gone.
+    let after: u64 = std.u64.saturating_sub(std.u64.saturating_add(last, 1), gone.len())
+    let kept: Vec<Entry> = Vec.new()
+    for i in 0..s.entries.len() {
+        let entry: Entry = s.entries.get_cloned(i) ?? continue
+        if !gone.contains(i) {
+            kept.push(entry)
+        }
+    }
+    s.entries = kept
+    s.selected = std.num.min<u64>(after, std.u64.saturating_sub(s.entries.len(), 1))
+    sync_marks(mut s)
 }
 
-pub fn rescan(mut s: State) {
+/// Lists the folder again, keeping the selection, anchor and marks by path.
+pub fn rescan(mut s: State) needs { std.sys.Fs } {
+    let selected: Option<str> = marks_path_of(s, s.selected)
+    let anchor: Option<str> = marks_path_of(s, s.anchor)
+    let (folders, files) = list_with(s.dir, s.sort, s.show_hidden)
+    let subdirs: Vec<str> = Vec.new()
+    for i in 0..folders.len() {
+        subdirs.push(folders[i].path.clone())
+    }
+    s.subdirs = subdirs
+    let listed: Vec<Entry> = listed_for(s, files)
+    s.entries = shown_entries(s.show_folders, folders, listed)
+    let here: u64 = match selected.clone() {
+        .Some(path) => match marks_index_of(s, path) {
+            .Some(at) => at,
+            .None => s.selected,
+        },
+        .None => s.selected,
+    }
+    s.selected = std.num.min<u64>(here, std.u64.saturating_sub(s.entries.len(), 1))
+    match anchor.clone() {
+        .Some(path) => match marks_index_of(s, path) {
+            .Some(at) => s.anchor = at,
+            .None => {}
+        },
+        .None => {}
+    }
+    keep_dialog_files(mut s)
+    sync_marks(mut s)
+    s.error = .None
+}
+
+/// What the dialog shows: entry `index`'s path, unless there is no entry there or it is a
+/// folder, which is never deleted.
+priv fn usable_path(s: State, index: u64) -> Option<str> {
+    let entry: Entry = s.entries.get_cloned(index) ?? return .None
+    if entry.kind is Kind.Folder {
+        return .None
+    }
+    .Some(entry.path.clone())
+}
+
+/// Opens the delete dialog about one file.
+priv fn ask_about(mut s: State, path: str) {
+    let paths: Vec<str> = Vec.new()
+    paths.push(path.clone())
+    s.confirm_delete = .Some(paths)
+}
+
+/// Where `path` sits in the marked files.
+priv fn marked_at(s: State, path: str) -> Option<u64> {
+    for i in 0..s.marked.len() {
+        if s.marked[i] == path {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// Drops the mark at `at`, keeping the others in their order.
+priv fn unmark(mut s: State, at: u64) {
+    let kept: Vec<str> = Vec.new()
+    for i in 0..s.marked.len() {
+        if i != at {
+            kept.push(s.marked[i].clone())
+        }
+    }
+    s.marked = kept
+}
+
+/// The path of entry `index`, when there is one.
+priv fn marks_path_of(s: State, index: u64) -> Option<str> {
+    match s.entries.get_cloned(index) {
+        .Some(entry) => .Some(entry.path),
+        .None => .None,
+    }
+}
+
+/// The position of the entry at `path`.
+priv fn marks_index_of(s: State, path: str) -> Option<u64> {
+    for i in 0..s.entries.len() {
+        if s.entries[i].path == path {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// Drops dialog files that are no longer listed, and closes the dialog when none is left.
+priv fn keep_dialog_files(mut s: State) {
+    match s.confirm_delete.clone() {
+        .Some(paths) => {
+            let kept: Vec<str> = Vec.new()
+            for i in 0..paths.len() {
+                if marks_index_of(s, paths[i].clone()).is_some() {
+                    kept.push(paths[i].clone())
+                }
+            }
+            if kept.len() == 0 {
+                s.confirm_delete = .None
+            } else {
+                s.confirm_delete = .Some(kept)
+            }
+        },
+        .None => {}
+    }
+}
+
+/// The files a rescan keeps: a picker lists only what its filter shows.
+priv fn listed_for(s: State, files: Vec<Entry>) -> Vec<Entry> {
+    let kept: Vec<Entry> = Vec.new()
+    match s.pick.clone() {
+        .Some(p) => {
+            for i in 0..files.len() {
+                let entry: Entry = files.get_cloned(i) ?? continue
+                if pick_shows(p, entry) {
+                    kept.push(entry)
+                }
+            }
+        },
+        .None => {
+            for i in 0..files.len() {
+                let entry: Entry = files.get_cloned(i) ?? continue
+                kept.push(entry)
+            }
+        },
+    }
+    kept
+}
+
+/// The app's failure as the user reads it: one file by name, or a count of files.
+priv fn trash_failed(paths: [str], error: str) -> str {
+    if paths.len() == 1 {
+        let one: str = paths[0].clone()
+        "couldn't move $one to Trash: $error"
+    } else {
+        let count: u64 = paths.len()
+        "couldn't move ${count} files to Trash: $error"
+    }
 }

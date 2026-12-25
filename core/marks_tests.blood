@@ -1,0 +1,663 @@
+namespace bondcore
+
+/// Writes a small file under `root`.
+priv fn marks_file(root: str, name: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_atomic(std.path.join(root, name), Vec.filled(3u64, 0u8))?
+}
+
+/// Makes a folder under `root` and answers its path.
+priv fn marks_dir(root: str, name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path: str = std.path.join(root, name)
+    std.sys.Fs.make_dir_all(path.clone())?
+    path
+}
+
+/// A state on `folder`, listed by name, as the app lists it after opening a folder.
+priv fn marks_fresh(folder: str) -> State needs { std.sys.Fs } {
+    let s: State = State {
+        dir: folder.clone(),
+        cell: 200.0,
+        visible: (0u64, 0u64),
+        win: (0.0, 0.0),
+        view: PhotoView { zoom: 1.0, pan: (0.0, 0.0), quarter_turns: 0 },
+    }
+    s.sort = Sort.NameAsc
+    let (folders, files) = list_with(folder, s.sort, s.show_hidden)
+    s.entries = shown_entries(s.show_folders, folders, files)
+    s
+}
+
+/// The names in entry order, so one assert reads the whole listing.
+priv fn marks_names(entries: [Entry]) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for i in 0..entries.len() {
+        out.push(entries[i].name.clone())
+    }
+    out
+}
+
+/// The name of the entry at `path`, or the path itself when it is no longer listed.
+priv fn marks_name_of(s: State, path: str) -> str {
+    for i in 0..s.entries.len() {
+        if s.entries[i].path == path {
+            return s.entries[i].name.clone()
+        }
+    }
+    path.clone()
+}
+
+/// The marked files by name, in marked order.
+priv fn marks_marked(s: State) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for i in 0..s.marked.len() {
+        out.push(marks_name_of(s, s.marked[i].clone()))
+    }
+    out
+}
+
+/// The path of the entry called `name`.
+priv fn marks_path(s: State, name: str) -> str fails { std.NotFound } {
+    for i in 0..s.entries.len() {
+        if s.entries[i].name == name {
+            return s.entries[i].path.clone()
+        }
+    }
+    fail std.NotFound {}
+}
+
+/// The files the open delete dialog is about.
+priv fn marks_dialog(s: State) -> Vec<str> fails { std.NotFound } {
+    match s.confirm_delete.clone() {
+        .Some(paths) => paths,
+        .None => fail std.NotFound {},
+    }
+}
+
+/// The paths of the one Trash effect the app asked for.
+priv fn marks_trashed(effects: Vec<Effect>) -> Vec<str> fails { std.NotFound } {
+    assert effects.len() == 1
+    match effects.get_cloned(0u64) {
+        .Some(Effect.Trash { paths }) => paths,
+        _ => fail std.NotFound {},
+    }
+}
+
+test "ask_delete_needs_a_selected_file" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("mark-ask-empty")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let s: State = marks_fresh(std.r#test.TempDir.path(d))
+        ask_delete(mut s)
+        assert s.confirm_delete.is_none()
+    }
+}
+
+test "ask_delete_stores_the_selected_path" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("mark-ask")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        marks_file(root.clone(), "a.jpg")?
+        marks_file(root.clone(), "b.jpg")?
+        let s: State = marks_fresh(root.clone())
+        s.selected = 1
+        ask_delete(mut s)
+        let paths: Vec<str> = marks_dialog(s)?
+        assert paths.len() == 1
+        assert paths[0] == s.entries[1].path
+    }
+}
+
+test "confirm_delete_uses_the_stored_path_after_a_reorder" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("mark-confirm-order")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        marks_file(root.clone(), "a.jpg")?
+        marks_file(root.clone(), "b.jpg")?
+        marks_file(root.clone(), "c.jpg")?
+        let s: State = marks_fresh(root.clone())
+        s.selected = 1
+        ask_delete(mut s)
+        let b: str = marks_path(s, "b.jpg")?
+        let paths: Vec<str> = marks_dialog(s)?
+        assert paths.len() == 1
+        assert paths[0] == b
+        marks_file(root.clone(), "0.jpg")?
+        rescan(mut s)
+        assert s.entries[s.selected].name == "b.jpg"
+        let effects: Vec<Effect> = confirm_delete(mut s)
+        assert s.confirm_delete.is_none()
+        assert s.entries.len() == 4
+        marks_trashed(effects)?
+        trash_result(mut s, [b.clone()], "")
+        assert marks_names(s.entries) == ["0.jpg", "a.jpg", "c.jpg"]
+        assert s.entries[s.selected].name == "c.jpg"
+    }
+}
+
+test "confirm_delete_failure_keeps_the_file_and_sets_an_error" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("mark-confirm-fail")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        marks_file(root.clone(), "a.jpg")?
+        marks_file(root.clone(), "b.jpg")?
+        let s: State = marks_fresh(root.clone())
+        s.selected = 1
+        ask_delete(mut s)
+        let b: str = marks_path(s, "b.jpg")?
+        let _effects: Vec<Effect> = confirm_delete(mut s)
+        trash_result(mut s, [b], "locked")
+        assert marks_names(s.entries) == ["a.jpg", "b.jpg"]
+        let error: str = s.error ?? ""
+        assert error.contains("locked")
+    }
+}
+
+test "a_ctrl_click_adds_to_the_marked_files" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("mark-toggle")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        marks_dir(root.clone(), "album")?
+        marks_file(root.clone(), "a.jpg")?
+        marks_file(root.clone(), "b.jpg")?
+        marks_file(root.clone(), "c.jpg")?
+        let s: State = marks_fresh(root.clone())
+        assert marks_names(s.entries) == ["album", "a.jpg", "b.jpg", "c.jpg"]
+        toggle_mark(mut s, 1)
+        assert s.selected == 1
+        assert s.anchor == 1
+        assert marks_marked(s) == ["a.jpg"]
+        toggle_mark(mut s, 3)
+        assert marks_marked(s) == ["a.jpg", "c.jpg"]
+        assert s.anchor == 3
+        toggle_mark(mut s, 1)
+        assert marks_marked(s) == ["c.jpg"]
+        toggle_mark(mut s, 0)
+        assert s.selected == 0
+        assert marks_marked(s) == ["c.jpg"]
+        assert s.anchor == 0
+    }
+}
+
+test "a_shift_click_marks_the_range_from_the_anchor" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("mark-range")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        marks_dir(root.clone(), "album")?
+        marks_file(root.clone(), "a.jpg")?
+        marks_file(root.clone(), "b.jpg")?
+        marks_file(root.clone(), "c.jpg")?
+        let s: State = marks_fresh(root.clone())
+        toggle_mark(mut s, 1)
+        mark_to(mut s, 3)
+        assert marks_marked(s) == ["a.jpg", "b.jpg", "c.jpg"]
+        assert s.selected == 3
+        assert s.anchor == 1
+
+        let e: std.r#test.TempDir = std.r#test.TempDir.with_prefix("mark-range-back")?
+        defer std.r#test.TempDir.close_quiet(move e)
+        let back: str = std.r#test.TempDir.path(e)
+        marks_dir(back.clone(), "album")?
+        marks_file(back.clone(), "a.jpg")?
+        marks_file(back.clone(), "b.jpg")?
+        marks_file(back.clone(), "c.jpg")?
+        let t: State = marks_fresh(back.clone())
+        toggle_mark(mut t, 2)
+        mark_to(mut t, 0)
+        assert marks_marked(t) == ["a.jpg", "b.jpg"]
+        assert t.selected == 0
+    }
+}
+
+test "mark_all_marks_every_file_and_no_folder" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("mark-all")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        marks_dir(root.clone(), "album")?
+        marks_file(root.clone(), "a.jpg")?
+        marks_file(root.clone(), "b.jpg")?
+        marks_file(root.clone(), "c.mov")?
+        let s: State = marks_fresh(root.clone())
+        mark_all(mut s)
+        assert marks_marked(s) == ["a.jpg", "b.jpg", "c.mov"]
+        assert s.marked.len() == 3
+    }
+}
+
+test "a_second_mark_all_does_not_duplicate_a_mark" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("mark-all-twice")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        marks_file(root.clone(), "a.jpg")?
+        marks_file(root.clone(), "b.jpg")?
+        let s: State = marks_fresh(root.clone())
+        mark_all(mut s)
+        mark_all(mut s)
+        assert marks_marked(s) == ["a.jpg", "b.jpg"]
+    }
+}
+
+test "mark_all_on_an_empty_folder_leaves_no_marks" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("mark-all-empty")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let s: State = marks_fresh(std.r#test.TempDir.path(d))
+        mark_all(mut s)
+        assert s.marked.len() == 0
+    }
+}
+
+test "mark_to_on_an_empty_folder_marks_nothing" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("mark-range-empty")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let s: State = marks_fresh(std.r#test.TempDir.path(d))
+        mark_to(mut s, 3)
+        assert s.marked.len() == 0
+        assert s.selected == 0
+    }
+}
+
+test "mark_to_clamps_to_the_last_entry" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("mark-range-clamp")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        marks_file(root.clone(), "a.jpg")?
+        marks_file(root.clone(), "b.jpg")?
+        marks_file(root.clone(), "c.jpg")?
+        let s: State = marks_fresh(root.clone())
+        toggle_mark(mut s, 0)
+        mark_to(mut s, 99)
+        assert marks_marked(s) == ["a.jpg", "b.jpg", "c.jpg"]
+        assert s.selected == 2
+    }
+}
+
+test "toggle_mark_clamps_an_index_past_the_end" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("mark-clamp")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        marks_file(root.clone(), "a.jpg")?
+        marks_file(root.clone(), "b.jpg")?
+        let s: State = marks_fresh(root.clone())
+        toggle_mark(mut s, 9)
+        assert s.selected == 1
+        assert s.anchor == 1
+        assert marks_marked(s) == ["b.jpg"]
+    }
+}
+
+test "toggle_mark_on_an_empty_folder_marks_nothing" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("mark-empty")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let s: State = marks_fresh(std.r#test.TempDir.path(d))
+        toggle_mark(mut s, 0)
+        assert s.selected == 0
+        assert s.marked.len() == 0
+    }
+}
+
+test "ask_delete_targets_the_marked_files" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("mark-ask-marks")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        marks_file(root.clone(), "a.jpg")?
+        marks_file(root.clone(), "b.jpg")?
+        marks_file(root.clone(), "c.jpg")?
+        let s: State = marks_fresh(root.clone())
+        toggle_mark(mut s, 0)
+        toggle_mark(mut s, 1)
+        toggle_mark(mut s, 2)
+        toggle_mark(mut s, 2)
+        assert s.selected == 2
+        ask_delete(mut s)
+        let a: str = marks_path(s, "a.jpg")?
+        let b: str = marks_path(s, "b.jpg")?
+        let paths: Vec<str> = marks_dialog(s)?
+        assert paths.len() == 2
+        assert paths[0] == a
+        assert paths[1] == b
+    }
+}
+
+test "confirm_delete_trashes_the_marked_files_in_one_request" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("mark-confirm")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        marks_file(root.clone(), "a.jpg")?
+        marks_file(root.clone(), "b.jpg")?
+        marks_file(root.clone(), "c.jpg")?
+        let s: State = marks_fresh(root.clone())
+        toggle_mark(mut s, 0)
+        toggle_mark(mut s, 1)
+        ask_delete(mut s)
+        let a: str = marks_path(s, "a.jpg")?
+        let b: str = marks_path(s, "b.jpg")?
+        let effects: Vec<Effect> = confirm_delete(mut s)
+        assert s.confirm_delete.is_none()
+        assert marks_names(s.entries) == ["a.jpg", "b.jpg", "c.jpg"]
+        let trashed: Vec<str> = marks_trashed(effects)?
+        assert trashed.len() == 2
+        trash_result(mut s, [a, b], "")
+        assert marks_names(s.entries) == ["c.jpg"]
+        assert s.selected == 0
+        assert s.marked.len() == 0
+    }
+}
+
+test "ask_delete_asks_nothing_for_the_picker" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("mark-ask-pick")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        marks_file(root.clone(), "a.jpg")?
+        let s: State = marks_fresh(root.clone())
+        s.pick = .Some(Pick { mode: PickMode.Open, out: "/tmp/bondly-marks/answer" })
+        ask_delete(mut s)
+        assert s.confirm_delete.is_none()
+    }
+}
+
+test "ask_delete_in_the_viewer_on_a_folder_asks_nothing" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("mark-ask-folder")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        marks_dir(root.clone(), "album")?
+        marks_file(root.clone(), "a.jpg")?
+        let s: State = marks_fresh(root.clone())
+        s.screen = Screen.Viewer
+        s.selected = 0
+        assert s.entries[0].kind is Kind.Folder
+        ask_delete(mut s)
+        assert s.confirm_delete.is_none()
+    }
+}
+
+test "confirm_delete_without_a_dialog_trashes_nothing" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("mark-confirm-none")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        marks_file(root.clone(), "a.jpg")?
+        let s: State = marks_fresh(root.clone())
+        let effects: Vec<Effect> = confirm_delete(mut s)
+        assert effects.len() == 0
+        assert s.confirm_delete.is_none()
+    }
+}
+
+test "the_viewer_ignores_marked_files" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("mark-viewer")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        marks_file(root.clone(), "a.jpg")?
+        marks_file(root.clone(), "b.jpg")?
+        marks_file(root.clone(), "c.jpg")?
+        let s: State = marks_fresh(root.clone())
+        toggle_mark(mut s, 0)
+        toggle_mark(mut s, 2)
+        assert marks_marked(s) == ["a.jpg", "c.jpg"]
+        s.screen = Screen.Viewer
+        ask_delete(mut s)
+        let c: str = marks_path(s, "c.jpg")?
+        let paths: Vec<str> = marks_dialog(s)?
+        assert paths.len() == 1
+        assert paths[0] == c
+    }
+}
+
+test "open_menu_targets_that_tile_and_selects_it" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("mark-menu-open")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        marks_dir(root.clone(), "album")?
+        marks_file(root.clone(), "a.jpg")?
+        marks_file(root.clone(), "b.jpg")?
+        let s: State = marks_fresh(root.clone())
+        open_menu(mut s, 2, (120.5, 40.0))
+        assert s.selected == 2
+        let .Some(menu) = s.menu else { fail std.NotFound {} }
+        assert menu.at == 2
+        assert menu.x == 120.5
+        assert menu.y == 40.0
+    }
+}
+
+test "open_menu_past_the_end_opens_nothing" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("mark-menu-end")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        marks_file(root.clone(), "a.jpg")?
+        marks_file(root.clone(), "b.jpg")?
+        let s: State = marks_fresh(root.clone())
+        s.selected = 1
+        open_menu(mut s, 5, (10.0, 20.0))
+        assert s.menu.is_none()
+        assert s.selected == 1
+    }
+}
+
+test "open_menu_replaces_an_open_menu" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("mark-menu-replace")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        marks_file(root.clone(), "a.jpg")?
+        marks_file(root.clone(), "b.jpg")?
+        let s: State = marks_fresh(root.clone())
+        open_menu(mut s, 0, (10.0, 20.0))
+        assert s.selected == 0
+        open_menu(mut s, 1, (30.0, 40.0))
+        let .Some(menu) = s.menu else { fail std.NotFound {} }
+        assert menu.at == 1
+        assert menu.x == 30.0
+        assert menu.y == 40.0
+        assert s.selected == 1
+    }
+}
+
+test "the_menu_is_grid_only" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("mark-menu-viewer")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        marks_file(root.clone(), "a.jpg")?
+        let s: State = marks_fresh(root.clone())
+        s.screen = Screen.Viewer
+        open_menu(mut s, 0, (10.0, 20.0))
+        assert s.menu.is_none()
+    }
+}
+
+test "rescan_keeps_the_selection_by_path" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("mark-rescan-select")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        marks_file(root.clone(), "a.jpg")?
+        marks_file(root.clone(), "b.jpg")?
+        marks_file(root.clone(), "c.jpg")?
+        let s: State = marks_fresh(root.clone())
+        s.selected = 1
+        let b: str = marks_path(s, "b.jpg")?
+        std.sys.Fs.remove(std.path.join(root.clone(), "a.jpg"))?
+        rescan(mut s)
+        assert marks_names(s.entries) == ["b.jpg", "c.jpg"]
+        assert s.entries[s.selected].path == b
+    }
+}
+
+test "rescan_clamps_the_selection_when_its_file_is_gone" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("mark-rescan-clamp")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        marks_file(root.clone(), "a.jpg")?
+        marks_file(root.clone(), "b.jpg")?
+        let s: State = marks_fresh(root.clone())
+        s.selected = 1
+        std.sys.Fs.remove(std.path.join(root.clone(), "b.jpg"))?
+        rescan(mut s)
+        assert marks_names(s.entries) == ["a.jpg"]
+        assert s.selected == 0
+    }
+}
+
+test "rescan_keeps_the_anchor_by_path" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("mark-rescan-anchor")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        marks_file(root.clone(), "a.jpg")?
+        marks_file(root.clone(), "b.jpg")?
+        marks_file(root.clone(), "c.jpg")?
+        let s: State = marks_fresh(root.clone())
+        s.anchor = 2
+        std.sys.Fs.remove(std.path.join(root.clone(), "a.jpg"))?
+        rescan(mut s)
+        assert marks_names(s.entries) == ["b.jpg", "c.jpg"]
+        assert s.anchor == 1
+    }
+}
+
+test "rescan_clears_the_dialog_when_its_file_is_gone" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("mark-rescan-dialog")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        marks_file(root.clone(), "a.jpg")?
+        marks_file(root.clone(), "b.jpg")?
+        let s: State = marks_fresh(root.clone())
+        s.selected = 0
+        ask_delete(mut s)
+        assert s.confirm_delete.is_some()
+        std.sys.Fs.remove(std.path.join(root.clone(), "a.jpg"))?
+        rescan(mut s)
+        assert s.confirm_delete.is_none()
+        assert marks_names(s.entries) == ["b.jpg"]
+    }
+}
+
+test "rescan_keeps_marked_files_that_are_still_listed" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("mark-rescan")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        marks_file(root.clone(), "a.jpg")?
+        marks_file(root.clone(), "b.jpg")?
+        let c: str = std.path.join(root.clone(), "c.jpg")
+        marks_file(root.clone(), "c.jpg")?
+        let s: State = marks_fresh(root.clone())
+        toggle_mark(mut s, 0)
+        toggle_mark(mut s, 2)
+        assert marks_names(s.entries) == ["a.jpg", "b.jpg", "c.jpg"]
+        ask_delete(mut s)
+        assert marks_marked(s) == ["a.jpg", "c.jpg"]
+        std.sys.Fs.remove(c)?
+        rescan(mut s)
+        assert marks_names(s.entries) == ["a.jpg", "b.jpg"]
+        assert marks_marked(s) == ["a.jpg"]
+        let a: str = marks_path(s, "a.jpg")?
+        let paths: Vec<str> = marks_dialog(s)?
+        assert paths.len() == 1
+        assert paths[0] == a
+        std.sys.Fs.remove(std.path.join(root.clone(), "a.jpg"))?
+        rescan(mut s)
+        assert s.confirm_delete.is_none()
+        assert s.marked.len() == 0
+    }
+}
+
+test "rescan_clears_the_error" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("mark-rescan-error")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        marks_file(root.clone(), "a.jpg")?
+        let s: State = marks_fresh(root.clone())
+        s.error = .Some("boom")
+        rescan(mut s)
+        assert s.error.is_none()
+    }
+}
+
+test "rescan_lists_only_what_the_picker_shows" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("mark-rescan-pick")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        marks_file(root.clone(), "a.jpg")?
+        marks_file(root.clone(), "b.txt")?
+        let s: State = marks_fresh(root.clone())
+        let globs: Vec<str> = Vec.new()
+        globs.push("*.jpg")
+        let filters: Vec<Filter> = Vec.new()
+        filters.push(Filter { label: "Photos", globs: globs })
+        s.pick = .Some(Pick { mode: PickMode.Open, out: "/tmp/bondly-marks/answer", filters: filters, filter: .Some(0u64) })
+        rescan(mut s)
+        assert marks_names(s.entries) == ["a.jpg"]
+    }
+}
+
+test "trash_result_names_the_file_when_one_fails" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("mark-trash-one")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        marks_file(root.clone(), "a.jpg")?
+        let s: State = marks_fresh(root.clone())
+        let a: str = marks_path(s, "a.jpg")?
+        trash_result(mut s, [a.clone()], "locked")
+        let error: str = s.error ?? ""
+        assert error.contains("a.jpg")
+        assert error.contains("locked")
+    }
+}
+
+test "trash_result_names_the_count_when_many_fail" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("mark-trash-many")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        marks_file(root.clone(), "a.jpg")?
+        marks_file(root.clone(), "b.jpg")?
+        let s: State = marks_fresh(root.clone())
+        let a: str = marks_path(s, "a.jpg")?
+        let b: str = marks_path(s, "b.jpg")?
+        trash_result(mut s, [a, b], "locked")
+        let error: str = s.error ?? ""
+        assert error.contains("2 files")
+        assert error.contains("locked")
+    }
+}
+
+test "trash_result_of_a_file_no_longer_listed_leaves_the_listing_alone" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("mark-trash-gone")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        marks_file(root.clone(), "a.jpg")?
+        marks_file(root.clone(), "b.jpg")?
+        let s: State = marks_fresh(root.clone())
+        toggle_mark(mut s, 0)
+        trash_result(mut s, ["/tmp/bondly-marks/none.jpg"], "")
+        assert marks_names(s.entries) == ["a.jpg", "b.jpg"]
+        assert marks_marked(s) == ["a.jpg"]
+        assert s.selected == 0
+    }
+}
