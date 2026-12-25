@@ -379,6 +379,9 @@ pub struct State {
     show_hidden: bool = false
     /// Whether the user chose `selected`, rather than it being the default for a new folder.
     picked: bool = false
+    /// Whether the window is full screen. The window itself holds this in Fondly; here the
+    /// `Fullscreen` effect needs the state to say which way it toggles.
+    fullscreen: bool = false
     /// The drag box, while one is being drawn.
     marquee: Option<Marquee> = .None
     /// The open New file or New folder dialog.

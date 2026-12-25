@@ -1,7 +1,292 @@
-/// Every change to the app state. A stub here; the join step fills it in.
+/// Every change to the app state, ported from Fondly's `State::apply`. The join step: this file
+/// sends each action to the card function that owns it and adds the rules that belong to no card.
 namespace bondcore
 
+/// A dialog owns the keyboard while it is open: the delete question, the naming dialog and the
+/// Replace question each keep only their own answers and a rescan.
 pub fn apply(mut s: State, a: Action, now_ms: u64) -> Vec<Effect> needs { std.sys.Fs } {
     let effects: Vec<Effect> = Vec.new()
+    if s.confirm_delete.is_some() {
+        if !(a is .ConfirmDelete | .CancelDelete | .Rescan) {
+            return effects
+        }
+    }
+    if s.naming.is_some() {
+        if !(a is .ConfirmNew | .CancelNew | .Rescan) {
+            return effects
+        }
+    }
+    if pick_blocked(s) {
+        if !(a is .PickOverwrite | .PickKeep | .Rescan) {
+            return effects
+        }
+    }
+    let before: u64 = s.selected
+    if !(a is .OpenMenu(_)) {
+        s.menu = .None
+    }
+    if !(a is .OpenColumnMenu(_)) {
+        s.col_menu = .None
+    }
+    if clears_marked(a) {
+        s.marked.clear()
+        s.picked = false
+    }
+    match a {
+        .Type(text) => type_text(mut s, text, now_ms),
+        .ZoomIn => match s.screen {
+            .Grid => grid_zoom(mut s, true, std.f32.max(s.grid_w, GRID_MIN_CELL)),
+            .Viewer => viewer_zoom(mut s, true, centre(s)),
+        },
+        .ZoomOut => match s.screen {
+            .Grid => grid_zoom(mut s, false, std.f32.max(s.grid_w, GRID_MIN_CELL)),
+            .Viewer => viewer_zoom(mut s, false, centre(s)),
+        },
+        .ZoomReset => reset_zoom(mut s),
+        .ActualSize => show_actual(mut s),
+        .Move(by) => move_by(mut s, by),
+        // One row is a whole grid row, or one list row.
+        .Row(rows) => {
+            let stride: i64 = match s.layout {
+                .Grid => s.cols.to_i64(),
+                .List => 1i64,
+            }
+            move_by(mut s, rows * stride)
+        },
+        .First => select(mut s, 0u64),
+        .Last => select(mut s, std.u64.saturating_sub(s.entries.len(), 1)),
+        .Select(index) => {
+            select(mut s, index)
+            s.anchor = s.selected
+            s.picked = true
+        },
+        .Open => {
+            if s.pick.is_some() {
+                let opened: Vec<Effect> = pick_open(mut s)
+                push_all(mut effects, move opened)
+            } else {
+                let opened: Vec<Effect> = open_selected(mut s)
+                push_all(mut effects, move opened)
+            }
+        },
+        .Back => leave_viewer(mut s),
+        .Parent => go_up(mut s),
+        .HistoryBack => go_back(mut s),
+        .HistoryForward => go_forward(mut s),
+        .Go(dir) => go(mut s, dir),
+        .RotateCw => turn(mut s, 1),
+        .RotateCcw => turn(mut s, -1),
+        .FullScreen => {
+            s.fullscreen = !s.fullscreen
+            effects.push(Effect.Fullscreen { on: s.fullscreen })
+        },
+        .Sidebar => s.sidebar = !s.sidebar,
+        // A picker is no place to delete a file.
+        .AskDelete => ask_delete(mut s),
+        .ConfirmDelete => {
+            let trashed: Vec<Effect> = confirm_delete(mut s)
+            push_all(mut effects, move trashed)
+        },
+        .CancelDelete => s.confirm_delete = .None,
+        .ToggleMark(index) => {
+            if pick_multi(s) {
+                mark_picked(mut s, index)
+                s.picked = false
+                toggle_mark(mut s, index)
+            } else {
+                select(mut s, index)
+            }
+        },
+        .ToggleCheck(index) => {
+            if pick_multi(s) {
+                s.picked = false
+                toggle_mark(mut s, index)
+            } else {
+                select(mut s, index)
+            }
+        },
+        .MarkTo(index) => {
+            if pick_multi(s) {
+                mark_to(mut s, index)
+            } else {
+                select(mut s, index)
+            }
+        },
+        .MarkAll => {
+            if pick_multi(s) {
+                mark_all(mut s)
+            }
+        },
+        // The clear above did it.
+        .ClearMarks => {}
+        // The clear above closed any open menu; this opens the new one.
+        .OpenMenu(index, at) => open_menu(mut s, index, at),
+        .CloseMenu => {}
+        .SetSort(sort) => {
+            let was: Sort = s.sort
+            set_sort(mut s, sort)
+            if s.sort != was {
+                effects.push(Effect.SavePrefs)
+            }
+        },
+        .Rescan => rescan(mut s),
+        .ToggleFolders => toggle_folders(mut s),
+        .ToggleHidden => toggle_hidden(mut s),
+        .SetLayout(layout) => {
+            s.layout = layout
+            effects.push(Effect.SavePrefs)
+        },
+        .ToggleThumbs => {
+            s.list_thumbs = !s.list_thumbs
+            effects.push(Effect.SavePrefs)
+        },
+        // Name is always there.
+        .ToggleColumn(.Name) => {}
+        .ToggleColumn(column) => {
+            toggle_column(mut s, column)
+            effects.push(Effect.SavePrefs)
+        },
+        .OpenColumnMenu(at) => s.col_menu = .Some(at),
+        .AskNew(kind) => {
+            if s.screen is Screen.Grid {
+                ask_name(mut s, kind)
+            }
+        },
+        .ConfirmNew => confirm_name(mut s),
+        .CancelNew => cancel_name(mut s),
+        .PickAccept => {
+            let answered: Vec<Effect> = pick_accept(mut s)
+            push_all(mut effects, move answered)
+        },
+        .PickCancel => {
+            let answered: Vec<Effect> = pick_cancel(mut s)
+            push_all(mut effects, move answered)
+        },
+        .PickOverwrite => {
+            let answered: Vec<Effect> = pick_overwrite(mut s)
+            push_all(mut effects, move answered)
+        },
+        .PickKeep => pick_keep(mut s),
+        .PickFilter(index) => pick_filter(mut s, index),
+        .PickPreview => pick_preview(mut s),
+    }
+    // The grid follows the selection; the app scrolls the tile into view.
+    if !(s.screen is Screen.Viewer) && s.selected != before {
+        effects.push(Effect.ShowSelected)
+    }
     effects
+}
+
+/// The cell side a grid never goes below.
+priv const GRID_MIN_CELL: f32 = 96.0
+/// The cell side a reset returns to.
+priv const GRID_DEFAULT_CELL: f32 = 160.0
+
+/// True while the picker's Replace question is open, which owns the keyboard.
+priv fn pick_blocked(s: State) -> bool {
+    match s.pick.clone() {
+        .Some(p) => p.overwrite.is_some(),
+        .None => false,
+    }
+}
+
+/// The window centre, where a keyboard zoom holds the picture still.
+priv fn centre(s: State) -> (f32, f32) {
+    (s.win.0 / 2.0, s.win.1 / 2.0)
+}
+
+/// Actions that drop the marks: a new selection, a type-ahead search, or a clear.
+priv fn clears_marked(a: Action) -> bool {
+    a is .Select(_) | .Move(_) | .Row(_) | .First | .Last | .Type(_) | .ClearMarks
+}
+
+/// Adds every effect of `more` to `effects`.
+priv fn push_all(mut effects: Vec<Effect>, move more: Vec<Effect>) {
+    for e in move more {
+        effects.push(e)
+    }
+}
+
+/// 96 pt in the grid, or the fit position in the viewer. The turn stays.
+priv fn reset_zoom(mut s: State) {
+    match s.screen {
+        .Grid => {
+            s.cell = GRID_DEFAULT_CELL
+            s.snap_cols = .None
+        },
+        .Viewer => {
+            s.view = PhotoView {
+                zoom: 1.0,
+                pan: (0.0, 0.0),
+                quarter_turns: s.view.quarter_turns,
+            }
+            s.actual_pending = false
+        },
+    }
+}
+
+/// Ctrl+click on a second file marks the one clicked before it too, as file managers do. The
+/// tile a folder opens on was never clicked, so it is not added.
+priv fn mark_picked(mut s: State, next: u64) {
+    if s.marked.len() > 0 || !s.picked || next == s.selected {
+        return
+    }
+    match s.entries.get_cloned(s.selected) {
+        .Some(entry) => {
+            if !(entry.kind is Kind.Folder) {
+                s.marked.push(entry.path)
+            }
+        },
+        .None => {}
+    }
+}
+
+/// Shows or hides one list column, keeping `Name` first.
+priv fn toggle_column(mut s: State, column: Column) {
+    let at: Option<u64> = column_at(s, column)
+    match at {
+        .Some(index) => {
+            let _: Column = s.columns.remove(index) ?? Column.Name
+        },
+        .None => s.columns.push(column),
+    }
+}
+
+/// The position of `column` in the shown columns.
+priv fn column_at(s: State, column: Column) -> Option<u64> {
+    for i in 0..s.columns.len() {
+        if s.columns[i] == column {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// The saved view choices, as `save_prefs` writes them.
+pub fn prefs_of(s: State) -> Prefs {
+    Prefs {
+        layout: s.layout,
+        thumbs: s.list_thumbs,
+        sort: s.sort,
+        columns: s.columns.clone(),
+    }
+}
+
+/// Applies the saved view choices, then lists the folder again with their sort.
+pub fn set_prefs(mut s: State, p: Prefs) needs { std.sys.Fs } {
+    s.layout = p.layout
+    s.list_thumbs = p.thumbs
+    if s.columns.len() == 0 {
+        s.columns = p.columns.clone()
+    }
+    if s.sort != p.sort {
+        set_sort(mut s, p.sort)
+    }
+}
+
+/// The app's answer to a `Trash` effect: the listing loses what left, and the viewer moves off a
+/// file it can no longer show.
+pub fn applied_trash(mut s: State, paths: [str], error: str) {
+    trash_result(mut s, paths, error)
+    settle_viewer(mut s)
 }

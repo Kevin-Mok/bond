@@ -1,0 +1,297 @@
+/// The join's rules, checked through `apply`: the ones no card owned, plus the Rust tests the
+/// cards could not port because they drive `apply` itself.
+namespace bondcore
+
+/// Writes a JPEG-named file of `bytes` bytes under `root`.
+priv fn st_file(root: str, name: str, bytes: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_atomic(std.path.join(root, name), Vec.filled(bytes, 0u8))?
+}
+
+/// A state on `root`, sorted by name, with the folder listed.
+priv fn st_state(root: str) -> State needs { std.sys.Fs } {
+    let history: Vec<str> = Vec.new()
+    history.push(root.clone())
+    let s: State = State {
+        dir: root.clone(),
+        history: history,
+        sort: Sort.NameAsc,
+        cell: 200.0,
+        visible: (0u64, 0u64),
+        win: (800.0, 600.0),
+        view: PhotoView { zoom: 1.0, pan: (0.0, 0.0), quarter_turns: 0 },
+    }
+    go(mut s, root)
+    s
+}
+
+/// The names of the entries in order.
+priv fn st_names(entries: [Entry]) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for i in 0..entries.len() {
+        out.push(entries[i].name.clone())
+    }
+    out
+}
+
+/// Whether one effect in `effects` is a `Trash` of exactly `paths`.
+priv fn st_trashes(effects: [Effect], paths: [str]) -> bool {
+    for e in effects {
+        match e {
+            .Trash { paths: trashed } => {
+                if trashed.len() == paths.len() {
+                    let same: bool = true
+                    for i in 0..paths.len() {
+                        if trashed[i] != paths[i] {
+                            same = false
+                        }
+                    }
+                    if same {
+                        return true
+                    }
+                }
+            },
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Whether one effect is `SavePrefs`.
+priv fn st_saves(effects: [Effect]) -> bool {
+    for e in effects {
+        if e is .SavePrefs {
+            return true
+        }
+    }
+    false
+}
+
+test "arrows_clear_the_marked_files" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("apply-marks")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let album: str = std.path.join(root.clone(), "album")
+        std.sys.Fs.make_dir_all(album)?
+        st_file(root.clone(), "0.jpg", 1u64)?
+        st_file(root.clone(), "1.jpg", 1u64)?
+        st_file(root.clone(), "2.jpg", 1u64)?
+        let s: State = st_state(root)
+        let actions: Vec<Action> = Vec.new()
+        actions.push(.Select(0))
+        actions.push(.Move(1))
+        actions.push(.Row(1))
+        actions.push(.First)
+        actions.push(.Last)
+        actions.push(.Type("0"))
+        for action in actions {
+            let at: u64 = std.num.min<u64>(1u64, s.entries.len() - 1u64)
+            let _ = apply(mut s, .ToggleMark(at), 0u64)
+            let next: u64 = std.num.min<u64>(at + 1u64, s.entries.len() - 1u64)
+            let _ = apply(mut s, .ToggleMark(next), 0u64)
+            assert s.marked.len() >= 1u64
+            let _ = apply(mut s, action, 0u64)
+            assert s.marked.len() == 0u64
+        }
+    }
+}
+
+test "any_other_action_closes_the_menu" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("apply-menu")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        st_file(root.clone(), "a.jpg", 1u64)?
+        st_file(root.clone(), "b.jpg", 1u64)?
+        let s: State = st_state(root)
+        let _ = apply(mut s, .OpenMenu(1, (10.0, 20.0)), 0u64)
+        assert s.menu.is_some()
+        let _ = apply(mut s, .Select(0), 0u64)
+        assert s.menu.is_none()
+        let _ = apply(mut s, .OpenMenu(1, (10.0, 20.0)), 0u64)
+        assert s.menu.is_some()
+        let _ = apply(mut s, .Move(1), 0u64)
+        assert s.menu.is_none()
+    }
+}
+
+test "close_menu_closes_it" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("apply-close")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        st_file(root.clone(), "a.jpg", 1u64)?
+        let s: State = st_state(root)
+        let _ = apply(mut s, .OpenMenu(0, (10.0, 20.0)), 0u64)
+        assert s.menu.is_some()
+        let _ = apply(mut s, .CloseMenu, 0u64)
+        assert s.menu.is_none()
+        assert s.selected == 0u64
+    }
+}
+
+test "the_dialog_ignores_everything_but_confirm_cancel_and_rescan" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("apply-dialog")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        st_file(root.clone(), "a.jpg", 1u64)?
+        st_file(root.clone(), "b.jpg", 1u64)?
+        let s: State = st_state(root)
+        let paths: Vec<str> = Vec.new()
+        paths.push(s.entries[0u64].path.clone())
+        paths.push(s.entries[1u64].path.clone())
+        s.confirm_delete = .Some(paths.clone())
+        let ignored: Vec<Action> = Vec.new()
+        ignored.push(.Select(1))
+        ignored.push(.Move(1))
+        ignored.push(.AskDelete)
+        ignored.push(.Open)
+        for action in ignored {
+            let before: u64 = s.selected
+            let effects: Vec<Effect> = apply(mut s, action, 0u64)
+            assert s.selected == before
+            assert effects.len() == 0u64
+            assert s.confirm_delete.is_some()
+        }
+        let cancelled: Vec<Effect> = apply(mut s, .CancelDelete, 0u64)
+        assert s.confirm_delete.is_none()
+        assert cancelled.len() == 0u64
+        s.confirm_delete = .Some(paths.clone())
+        let asked: Vec<Effect> = apply(mut s, .ConfirmDelete, 0u64)
+        assert st_trashes(asked, paths)
+        assert s.confirm_delete.is_none()
+    }
+}
+
+test "the_name_dialog_keeps_only_its_own_answers" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("apply-name")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        st_file(root.clone(), "a.jpg", 1u64)?
+        st_file(root.clone(), "b.jpg", 1u64)?
+        let s: State = st_state(root)
+        s.naming = .Some(Naming { kind: .File })
+        let before: u64 = s.selected
+        let _ = apply(mut s, .Move(1), 0u64)
+        assert s.selected == before
+        let _ = apply(mut s, .Open, 0u64)
+        assert s.screen is Screen.Grid
+        assert s.naming.is_some()
+        let _ = apply(mut s, .CancelNew, 0u64)
+        assert s.naming.is_none()
+    }
+}
+
+test "trash_moves_the_viewer_off_a_removed_photo" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("apply-trash")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        st_file(root.clone(), "a.jpg", 1u64)?
+        st_file(root.clone(), "b.jpg", 1u64)?
+        let s: State = st_state(root)
+        let _ = apply(mut s, .Open, 0u64)
+        assert s.screen is Screen.Viewer
+        let gone: str = s.entries[0u64].path.clone()
+        let paths: Vec<str> = Vec.new()
+        paths.push(gone)
+        applied_trash(mut s, paths.view_of(), "")
+        assert s.entries.len() == 1u64
+        assert s.entries[0u64].name == "b.jpg"
+        assert s.screen is Screen.Viewer
+        assert s.entries[s.selected].name == "b.jpg"
+    }
+}
+
+test "zoom_reset_returns_the_grid_cell_and_the_fit_view" {
+    provide { std.sys.Fs.Empty } {
+        let s: State = State {
+            dir: "/photos",
+            cell: 640.0,
+            visible: (0u64, 0u64),
+            win: (800.0, 600.0),
+            view: PhotoView { zoom: 3.0, pan: (-40.0, 20.0), quarter_turns: 1 },
+        }
+        // The grid reset changes the cell only; the viewer keeps its turn.
+        let _ = apply(mut s, .ZoomReset, 0u64)
+        assert s.cell == 160.0
+        assert s.snap_cols.is_none()
+        assert s.view.zoom == 3.0
+        s.screen = .Viewer
+        let _ = apply(mut s, .ZoomReset, 0u64)
+        assert s.view.zoom == 1.0
+        assert s.view.pan == (0.0, 0.0)
+        assert s.view.quarter_turns == 1
+        assert !s.actual_pending
+    }
+}
+
+test "a_sort_change_and_a_column_toggle_save_the_view_choices" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("apply-prefs")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        st_file(root.clone(), "a.jpg", 1u64)?
+        let s: State = st_state(root)
+        let sorted: Vec<Effect> = apply(mut s, .SetSort(.NameDesc), 0u64)
+        assert s.sort == .NameDesc
+        assert st_saves(sorted)
+        let same: Vec<Effect> = apply(mut s, .SetSort(.NameDesc), 0u64)
+        assert !st_saves(same)
+        let columned: Vec<Effect> = apply(mut s, .ToggleColumn(.Size), 0u64)
+        assert s.columns.contains(.Size)
+        assert st_saves(columned)
+        let again: Vec<Effect> = apply(mut s, .ToggleColumn(.Size), 0u64)
+        assert !s.columns.contains(.Size)
+        assert st_saves(again)
+        let named: Vec<Effect> = apply(mut s, .ToggleColumn(.Name), 0u64)
+        assert !st_saves(named)
+        let lay: Vec<Effect> = apply(mut s, .SetLayout(.List), 0u64)
+        assert s.layout is Layout.List
+        assert st_saves(lay)
+        let thumbs: Vec<Effect> = apply(mut s, .ToggleThumbs, 0u64)
+        assert !s.list_thumbs
+        assert st_saves(thumbs)
+    }
+}
+
+test "a_single_picker_selects_instead_of_marking" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("apply-pick")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        st_file(root.clone(), "a.jpg", 1u64)?
+        st_file(root.clone(), "b.jpg", 1u64)?
+        let s: State = st_state(root)
+        let pick: Pick = Pick { mode: .Open, out: "/photos/answer", multiple: false }
+        pick_begin(mut s, pick)
+        assert !pick_multi(s)
+        let selecting: Vec<Effect> = apply(mut s, .ToggleMark(1), 0u64)
+        assert s.marked.len() == 0u64
+        assert s.selected == 1u64
+        // Selecting moved the grid, so the app scrolls the tile into view.
+        assert selecting.len() == 1u64
+        assert selecting[0u64] == Effect.ShowSelected
+    }
+}
+
+test "full_screen_toggles_and_says_which_way" {
+    provide { std.sys.Fs.Empty } {
+    let s: State = State {
+        dir: "/photos",
+        cell: 200.0,
+        visible: (0u64, 0u64),
+        win: (800.0, 600.0),
+        view: PhotoView { zoom: 1.0, pan: (0.0, 0.0), quarter_turns: 0 },
+    }
+    let on: Vec<Effect> = apply(mut s, .FullScreen, 0u64)
+    assert s.fullscreen
+    assert on.len() == 1u64
+    assert on[0u64] == Effect.Fullscreen { on: true }
+    let off: Vec<Effect> = apply(mut s, .FullScreen, 0u64)
+    assert !s.fullscreen
+    assert off[0u64] == Effect.Fullscreen { on: false }
+    }
+}
