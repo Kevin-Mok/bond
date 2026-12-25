@@ -1,0 +1,12 @@
+/// Building both copy files from one original. `bootstrap-contract` stubs them; the join step fills them in.
+namespace bondnative
+
+/// Reads `src` once and writes the `.bm` medium copies to `m_file` and the `.bl` sharp copies to
+/// `l_file`. The plan gives no return type; nothing here reports failure yet.
+pub fn build_copies(src: str, m_file: str, l_file: Option<str>) {
+}
+
+/// Writes the first available picture into `m_file` and returns whether one was found.
+pub fn first_picture(src: str, cache: str, m_file: str) -> bool {
+    false
+}

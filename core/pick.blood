@@ -1,0 +1,20 @@
+/// File picker options, ported from Fondly's `src/pick.rs`. Stub: the `pick-args` card fills it in.
+namespace bondcore
+
+/// Why the picker arguments were refused. The `pick-args` card fills it in.
+pub struct PickError {}
+
+pub fn parse_pick(args: [str]) -> Pick fails { PickError } {
+    Pick { mode: .Open, out: "" }
+}
+
+pub fn glob_match(glob: str, name: str) -> bool {
+    false
+}
+
+pub fn pick_shows(p: Pick, e: Entry) -> bool {
+    false
+}
+
+pub fn write_pick(p: Pick, paths: [str]) {
+}

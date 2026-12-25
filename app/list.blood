@@ -1,0 +1,5 @@
+/// The list view, ported from Fondly's `ui/list.rs`. Stub: the `view-list` card fills it in.
+namespace bondly
+
+pub fn list_view(s: bondcore.State, p: Pool, mut v: ui.View<bondcore.Action>) {
+}

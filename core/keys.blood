@@ -1,0 +1,6 @@
+/// Key presses to actions, ported from Fondly's `src/keys.rs`. Stub: the `keys` card fills it in.
+namespace bondcore
+
+pub fn on_key(s: State, k: KeyPress) -> Vec<Action> {
+    Vec.new()
+}

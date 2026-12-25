@@ -1,0 +1,17 @@
+/// Preferences and list labels, ported from Fondly's `src/listing.rs`. Stub: the `prefs-labels` card fills it in.
+namespace bondcore
+
+pub fn load_prefs(file: str, fallback: Prefs) -> Prefs {
+    fallback.clone()
+}
+
+pub fn save_prefs(file: str, p: Prefs) {
+}
+
+pub fn ext_text(e: Entry) -> str {
+    ""
+}
+
+pub fn date_label(seconds: i64) -> str {
+    ""
+}

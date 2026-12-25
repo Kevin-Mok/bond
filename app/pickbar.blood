@@ -1,0 +1,5 @@
+/// The file picker bar, ported from Fondly's `ui/pickbar.rs`. Stub: the `view-pickbar` card fills it in.
+namespace bondly
+
+pub fn pickbar(s: bondcore.State, p: bondcore.Pick, mut v: ui.View<bondcore.Action>) {
+}

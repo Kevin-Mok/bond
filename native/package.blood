@@ -1,5 +1,12 @@
-/// `bondnative`: the only package that talks to C. Runs are added by `bootstrap-contract`.
+/// `bondnative`: the only package that talks to C. JPEG, HEIF, halving and BC7 live in `shim.c`.
 Package {
     name: "bondnative"
     version: "0.1.0"
+    ffi: Ffi {
+        symbols: ["bond_*"]
+        linux: Link {
+            c_sources: ["shim.c"]
+            libs: ["turbojpeg", "heif"]
+        }
+    }
 }

@@ -1,0 +1,16 @@
+/// Keeping sharp copies under the cap. New in Bondly. Stub: the `sharp-cap` card fills it in.
+namespace bondcore
+
+pub struct SharpFile {
+    path: str
+    bytes: u64
+    used: i64
+}
+
+pub fn is_sharp_name(folder: str, name: str) -> bool {
+    false
+}
+
+pub fn to_delete(files: [SharpFile], cap: u64) -> Vec<str> {
+    Vec.new()
+}

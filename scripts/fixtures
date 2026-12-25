@@ -1,0 +1,197 @@
+#!/usr/bin/env bash
+# fixtures: write deterministic synthetic pictures and videos for Bondly's tests and bench.
+#
+# Usage:
+#   scripts/fixtures [DIR] [--plain]
+#   scripts/fixtures --help
+#
+# DIR defaults to .local/fixtures and must stay under this repo's .local/ or build/.
+# It writes 312 JPEG, 40 HEIC and 10 short videos with synthetic names such as
+# shot-0001.jpg. Shapes are mostly 3:2, plus square, portrait and one very wide,
+# with long edges from 64 px to 3000 px.
+#
+# Pure bash plus ffmpeg, heif-enc, ImageMagick convert and cjpeg; no Python.
+
+set -euo pipefail
+
+# A fixed timezone and umask keep modification times and modes predictable.
+export TZ=UTC
+umask 022
+
+ROOT=$(cd -- "$(dirname -- "$0")/.." && pwd)
+PLAIN=0
+DIR_ARG=''
+TOTAL=$((312 + 40 + 10))
+WRITTEN=0
+JPEG_N=312
+HEIC_N=40
+VIDEO_N=10
+
+# Long edges, 64 px to 3000 px, cycled by file index.
+EDGES=(64 80 96 128 160 200 256 320 400 512 640 768 900 1024 1200 1400 1600 1800 2048 2400 2560 2800 3000)
+EDGE_COUNT=${#EDGES[@]}
+
+usage() {
+    sed -n '2,14p' "$0" | sed 's/^# \{0,1\}/  /'
+}
+
+die() {
+    printf 'fixtures: %s\n' "$*" >&2
+    exit 2
+}
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -h|--help) usage; exit 0 ;;
+        --plain) PLAIN=1 ;;
+        --) shift; break ;;
+        -*) die "unknown option: $1" ;;
+        *) [ -z "$DIR_ARG" ] || die "one DIR at a time"; DIR_ARG=$1 ;;
+    esac
+    shift
+done
+[ $# -eq 0 ] || die "one DIR at a time"
+
+if [ "$PLAIN" = 1 ]; then
+    H_HEAD=''; H_DIR=''; H_JPEG=''; H_HEIC=''; H_VIDEO=''; H_DONE=''; H_WARN=''; P_RUN=''
+else
+    H_HEAD='🎬 '; H_DIR='📁 '; H_JPEG='🖼️ '; H_HEIC='🧩 '; H_VIDEO='🎞️ '; H_DONE='✅ '; H_WARN='⚠️ '; P_RUN='⏳ '
+fi
+
+say() { printf '%s%s\n' "$1" "$2"; }
+
+# Resolve DIR and refuse anything outside this repo's ignored picture folders.
+want=${DIR_ARG:-.local/fixtures}
+case "$want" in
+    /*) abs=$want ;;
+    *) abs=$ROOT/$want ;;
+esac
+abs=$(realpath -m -- "$abs")
+case "$abs" in
+    "$ROOT"/.local/*|"$ROOT"/build/*) ;;
+    *) say "$H_WARN" "DIR must stay under $ROOT/.local/ or $ROOT/build/: $abs" >&2; exit 2 ;;
+esac
+mkdir -p -- "$abs" || die "cannot make $abs"
+
+need() {
+    command -v "$1" >/dev/null 2>&1 || die "missing $1 (ffmpeg, heif-enc, convert and cjpeg are required)"
+}
+need ffmpeg
+need heif-enc
+need convert
+need cjpeg
+
+tmpdir=$(mktemp -d "$abs/.src.XXXXXX") || die "cannot make a temporary folder in $abs"
+trap 'rm -rf -- "$tmpdir"' EXIT
+
+edge() { printf '%s' "${EDGES[$(( $1 % EDGE_COUNT ))]}"; }
+even() { printf '%s' "$(( ( $1 / 2 ) * 2 ))"; }
+
+# Width and height for one picture: mostly 3:2, plus square, portrait and one very wide.
+dims() {
+    local i=$1 e w h
+    e=$(edge "$i")
+    if [ "$i" -eq 311 ]; then
+        w=$e; h=$(even "$(( e / 6 ))")
+    elif [ $(( i % 8 )) -eq 5 ]; then
+        w=$e; h=$e
+    elif [ $(( i % 8 )) -eq 6 ]; then
+        h=$e; w=$(even "$(( e * 2 / 3 ))")
+    else
+        w=$e; h=$(even "$(( e * 2 / 3 ))")
+    fi
+    [ "$w" -ge 2 ] || w=2
+    [ "$h" -ge 2 ] || h=2
+    printf '%s %s\n' "$w" "$h"
+}
+
+# A deterministic gradient with two shapes, encoded by cjpeg.
+draw() {
+    local out=$1 i=$2 w=$3 h=$4
+    local r g b c1 c2 c3 c4 rw rh x y rad
+    r=$(( (i * 37 + 20) % 180 + 40 ))
+    g=$(( (i * 71 + 40) % 180 + 40 ))
+    b=$(( (i * 113 + 60) % 180 + 40 ))
+    c1=$(printf '1b2a3a')
+    c2=$(printf '%02x%02x%02x' "$r" "$g" "$b")
+    c3=$(printf '%02x%02x%02x' "$(( 255 - r ))" "$g" "$b")
+    c4=$(printf '%02x%02x%02x' "$r" "$(( 255 - g ))" "$(( 255 - b ))")
+    rw=$(( w / 3 + 1 )); rh=$(( h / 4 + 1 ))
+    x=$(( (i * 29) % w )); y=$(( (i * 41) % h ))
+    rad=$(( (i * 13) % (h / 4 + 2) + 2 ))
+    convert -size "${w}x${h}" "gradient:#${c1}-#${c2}" \
+        -fill "#${c3}" -draw "rectangle 0,0 ${rw},${rh}" \
+        -fill "#${c4}" -draw "circle ${x},${y} ${x},$(( y + rad ))" \
+        -depth 8 ppm:- | cjpeg -quality 85 -outfile "$out"
+}
+
+stamp() {
+    local f=$1 i=$2
+    touch -d "@$(( 978307200 + i * 3600 ))" -- "$f"
+}
+
+progress() {
+    if [ $(( WRITTEN % 25 )) -eq 0 ]; then
+        printf '%s%s/%s files\n' "$P_RUN" "$WRITTEN" "$TOTAL"
+    fi
+}
+
+say "$H_HEAD" "Bondly fixtures"
+say "$H_DIR" "Directory: $abs"
+
+# 312 JPEG at long edges from 64 to 3000 px.
+i=0
+while [ "$i" -lt "$JPEG_N" ]; do
+    f=$abs/$(printf 'shot-%04d.jpg' "$(( i + 1 ))")
+    read -r w h < <(dims "$i")
+    draw "$f" "$i" "$w" "$h"
+    stamp "$f" "$i"
+    i=$(( i + 1 ))
+    WRITTEN=$(( WRITTEN + 1 ))
+    progress
+done
+
+# 40 HEIC. This machine's libheif has no HEVC encoder, so probe for one and fall back to AV1
+# inside the same HEIF container; the picture path decodes either through libheif.
+heic_avif=0
+cp -f -- "$abs/shot-0001.jpg" "$tmpdir/probe.jpg" || die "cannot copy the probe JPEG"
+heif-enc -q 50 -o "$tmpdir/probe.heic" "$tmpdir/probe.jpg" >/dev/null 2>&1 || heic_avif=1
+heic_opts=(-q 50)
+[ "$heic_avif" = 1 ] && heic_opts=(-A -q 50)
+i=0
+while [ "$i" -lt "$HEIC_N" ]; do
+    f=$abs/$(printf 'heic-%04d.heic' "$(( i + 1 ))")
+    src=$tmpdir/src-$i.jpg
+    read -r w h < <(dims "$(( i + 7 ))")
+    draw "$src" "$(( i + 7 ))" "$w" "$h"
+    opts=("${heic_opts[@]}")
+    # A stored thumbnail needs a picture big enough to hold it.
+    [ "$w" -ge 512 ] && [ "$h" -ge 512 ] && opts+=(-t 256)
+    heif-enc "${opts[@]}" -o "$f" "$src" >/dev/null 2>&1 || die "heif-enc failed on $f"
+    stamp "$f" "$(( i + 1000 ))"
+    i=$(( i + 1 ))
+    WRITTEN=$(( WRITTEN + 1 ))
+    progress
+done
+
+# 10 short videos, 1 second each.
+i=0
+while [ "$i" -lt "$VIDEO_N" ]; do
+    f=$abs/$(printf 'clip-%04d.mp4' "$(( i + 1 ))")
+    w=$(( 320 + (i % 4) * 80 )); h=$(( 180 + (i % 4) * 40 ))
+    ffmpeg -y -v error -f lavfi -i "testsrc2=size=${w}x${h}:rate=25" -t 1 \
+        -c:v mpeg4 -q:v 5 -pix_fmt yuv420p -movflags +faststart "$f" \
+        2>/dev/null || die "ffmpeg failed on $f"
+    stamp "$f" "$(( i + 2000 ))"
+    i=$(( i + 1 ))
+    WRITTEN=$(( WRITTEN + 1 ))
+    progress
+done
+
+say "$H_JPEG" "JPEG: $JPEG_N"
+say "$H_HEIC" "HEIC: $HEIC_N"
+if [ "$heic_avif" = 1 ]; then
+    say "$H_WARN" "HEIC files carry AV1 in a HEIF container: this machine has no HEVC encoder"
+fi
+say "$H_VIDEO" "Video: $VIDEO_N"
+say "$H_DONE" "Wrote $WRITTEN files"

@@ -1,0 +1,15 @@
+/// The drag box, ported from Fondly's `src/marquee.rs`. Stub: the `marquee` card fills it in.
+namespace bondcore
+
+pub fn hits(from: (f32, f32), to: (f32, f32), cols: u64, size: (f32, f32), gap: f32, len: u64) -> Vec<u64> {
+    Vec.new()
+}
+
+pub fn drag_begin(mut s: State, at: (f32, f32), add: bool, geo: Geo) {
+}
+
+pub fn drag_to(mut s: State, at: (f32, f32)) {
+}
+
+pub fn drag_end(mut s: State, escaped: bool) {
+}

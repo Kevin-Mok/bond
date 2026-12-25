@@ -1,0 +1,33 @@
+/// Keeping copies on the GPU, after `ranger-blood/app/gui/images.blood`. Stub: the `pool` card fills it in.
+namespace bondly
+
+/// Copies held for one window. The `pool` card fills it in.
+pub struct Pool {}
+
+/// One copy to read from disk. The `pool` card fills it in.
+pub struct PoolJob {}
+
+/// One copy ready to upload. The `pool` card fills it in.
+pub struct PoolReady {}
+
+pub fn Pool.new() -> Pool {
+    Pool {}
+}
+
+pub fn Pool.want(mut p: Pool, needs: Vec<bondcore.Need>, keys: [str]) {
+}
+
+pub fn Pool.next(mut p: Pool) -> Option<PoolJob> {
+    .None
+}
+
+pub fn Pool.offer(mut p: Pool, r: PoolReady) {
+}
+
+pub fn Pool.pump(mut p: Pool, budget: u64, upload: PoolReady -> ui.ImageId, release: ui.ImageId -> ()) -> u64 {
+    0u64
+}
+
+pub fn Pool.image(p: Pool, key: str, px: f32) -> Option<ui.ImageId> {
+    .None
+}

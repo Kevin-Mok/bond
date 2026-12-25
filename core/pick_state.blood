@@ -1,0 +1,34 @@
+/// Running the file picker, ported from Fondly's `src/pick_state.rs`. Stub: the `pick-state` card fills it in.
+namespace bondcore
+
+pub fn pick_begin(mut s: State, p: Pick) {
+}
+
+pub fn pick_choice(s: State) -> Vec<str> {
+    Vec.new()
+}
+
+pub fn pick_open(mut s: State) -> Vec<Effect> {
+    Vec.new()
+}
+
+pub fn pick_accept(mut s: State) -> Vec<Effect> {
+    Vec.new()
+}
+
+pub fn pick_cancel(mut s: State) -> Vec<Effect> {
+    Vec.new()
+}
+
+pub fn pick_overwrite(mut s: State) -> Vec<Effect> {
+    Vec.new()
+}
+
+pub fn pick_keep(mut s: State) {
+}
+
+pub fn pick_filter(mut s: State, index: u64) {
+}
+
+pub fn pick_preview(mut s: State) {
+}

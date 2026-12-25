@@ -1,0 +1,5 @@
+/// Dialogs and menus, from `ui/naming.rs`, `ui/grid.rs` and `main.rs`. Stub: the `view-dialogs` card fills it in.
+namespace bondly
+
+pub fn dialogs(s: bondcore.State, mut v: ui.View<bondcore.Action>) {
+}

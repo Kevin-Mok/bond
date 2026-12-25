@@ -1,0 +1,18 @@
+/// Lengths and item counts, ported from Fondly's `src/details.rs` (without `request`). Stub: the `details` card fills it in.
+namespace bondcore
+
+pub fn probe_length(path: str) -> Option<u32> {
+    .None
+}
+
+pub fn count_items(dir: str) -> Option<u64> {
+    .None
+}
+
+pub fn length_label(seconds: u32) -> str {
+    ""
+}
+
+pub fn wanted(s: State) -> Vec<Ask> {
+    Vec.new()
+}

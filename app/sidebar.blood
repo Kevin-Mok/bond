@@ -1,0 +1,8 @@
+/// Sidebar and status bar, ported from Fondly's `ui/sidebar.rs` and `ui/statusbar.rs`. Stub: the `view-sidebar` card fills it in.
+namespace bondly
+
+pub fn sidebar(s: bondcore.State, mut v: ui.View<bondcore.Action>) {
+}
+
+pub fn statusbar(s: bondcore.State, mut v: ui.View<bondcore.Action>) {
+}

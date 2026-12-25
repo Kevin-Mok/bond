@@ -1,0 +1,24 @@
+/// Grid and viewer zoom, 100%, rotate and leave, from `state.rs`. Stub: the `state-viewer` card fills it in.
+namespace bondcore
+
+pub fn grid_zoom(mut s: State, up: bool, max: f32) {
+}
+
+pub fn viewer_zoom(mut s: State, up: bool, pointer: (f32, f32)) {
+}
+
+pub fn show_actual(mut s: State) {
+}
+
+pub fn turn(mut s: State, quarter_turns: i64) {
+}
+
+pub fn leave_viewer(mut s: State) {
+}
+
+pub fn note_full_size(mut s: State, index: u64, size: Option<(f32, f32)>) {
+}
+
+pub fn neighbour(s: State, from: u64, by: i64) -> Option<u64> {
+    .None
+}

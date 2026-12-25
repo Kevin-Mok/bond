@@ -1,4 +1,54 @@
-/// The C runs belong here; `bootstrap-contract` adds them.
+/// The C runs behind `native/shim.c` (0 = success), wrapped so `out` buffers stay with the caller.
 namespace bondnative
 
-pub const PRESENT: bool = true
+/// The six raw entries. Callers use the public wrappers below, never these.
+pub shareable extern service BondSys {
+    /// `mut w` and `mut h` are the C `uint32_t *` out parameters.
+    priv fn jpeg_info(src: [u8], mut w: u32, mut h: u32) -> i32 = "bond_jpeg_info"
+    /// `mut out` is the C `uint8_t *out` and its length is `cap`.
+    priv fn jpeg_rgba(src: [u8], eighths: u32, mut out: [u8]) -> i32 = "bond_jpeg_rgba"
+    priv fn heif_info(src: [u8], stored_thumb: u32, mut w: u32, mut h: u32) -> i32 = "bond_heif_info"
+    priv fn heif_rgba(src: [u8], stored_thumb: u32, threads: u32, mut out: [u8]) -> i32 = "bond_heif_rgba"
+    priv fn halve(rgba: [u8], w: u32, h: u32, mut out: [u8]) -> i32 = "bond_halve"
+    priv fn bc7(rgba: [u8], w: u32, h: u32, mut out: [u8]) -> i32 = "bond_bc7"
+}
+
+/// The picture's own width and height. `.None` when the bytes are not a readable JPEG.
+pub fn jpeg_info(src: [u8]) -> Option<(u32, u32)> needs { BondSys } {
+    let w: u32 = 0
+    let h: u32 = 0
+    if BondSys.jpeg_info(src, mut w, mut h) != 0 {
+        return .None
+    }
+    .Some((w, h))
+}
+
+/// Decode into the caller's RGBA buffer, one eighth of the width per `eighths` step.
+pub fn jpeg_rgba(src: [u8], eighths: u32, mut out: [u8]) -> bool needs { BondSys } {
+    BondSys.jpeg_rgba(src, eighths, mut out) == 0
+}
+
+/// The picture's width and height, or the stored thumbnail's when `stored_thumb` is 1.
+pub fn heif_info(src: [u8], stored_thumb: u32) -> Option<(u32, u32)> needs { BondSys } {
+    let w: u32 = 0
+    let h: u32 = 0
+    if BondSys.heif_info(src, stored_thumb, mut w, mut h) != 0 {
+        return .None
+    }
+    .Some((w, h))
+}
+
+/// Decode into the caller's RGBA buffer with `threads` workers; `stored_thumb` 1 uses the stored one.
+pub fn heif_rgba(src: [u8], stored_thumb: u32, threads: u32, mut out: [u8]) -> bool needs { BondSys } {
+    BondSys.heif_rgba(src, stored_thumb, threads, mut out) == 0
+}
+
+/// Halve the caller's RGBA picture into their buffer.
+pub fn halve(rgba: [u8], w: u32, h: u32, mut out: [u8]) -> bool needs { BondSys } {
+    BondSys.halve(rgba, w, h, mut out) == 0
+}
+
+/// Encode the caller's RGBA picture as BC7 into their buffer.
+pub fn bc7(rgba: [u8], w: u32, h: u32, mut out: [u8]) -> bool needs { BondSys } {
+    BondSys.bc7(rgba, w, h, mut out) == 0
+}

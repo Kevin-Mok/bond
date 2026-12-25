@@ -1,0 +1,15 @@
+/// Creating files and folders, ported from Fondly's `src/naming.rs`. Stub: the `naming` card fills it in.
+namespace bondcore
+
+pub fn check_name(name: str) -> str {
+    ""
+}
+
+pub fn ask_name(mut s: State, kind: NewKind) {
+}
+
+pub fn confirm_name(mut s: State) {
+}
+
+pub fn cancel_name(mut s: State) {
+}

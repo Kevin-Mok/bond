@@ -1,0 +1,14 @@
+/// Zoom math, ported from Fondly's `src/zoom.rs` (without `want_for`). Stub: the `zoom-math` card fills it in.
+namespace bondcore
+
+pub fn step(cell: f32, up: bool, max: f32) -> f32 {
+    0.0
+}
+
+pub fn zoom_at(v: PhotoView, factor: f32, pointer: (f32, f32), win: (f32, f32), img: (f32, f32)) -> PhotoView {
+    v
+}
+
+pub fn actual_size(v: PhotoView, win: (f32, f32), img: (f32, f32), scale: f32) -> PhotoView {
+    v
+}

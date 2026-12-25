@@ -1,0 +1,27 @@
+/// Marks, the tile menu, delete and rescan, from `state.rs`. Stub: the `state-marks` card fills it in.
+namespace bondcore
+
+pub fn toggle_mark(mut s: State, index: u64) {
+}
+
+pub fn mark_to(mut s: State, index: u64) {
+}
+
+pub fn mark_all(mut s: State) {
+}
+
+pub fn open_menu(mut s: State, index: u64, at: (f32, f32)) {
+}
+
+pub fn ask_delete(mut s: State) {
+}
+
+pub fn confirm_delete(mut s: State) -> Vec<Effect> {
+    Vec.new()
+}
+
+pub fn trash_result(mut s: State, paths: [str], error: str) {
+}
+
+pub fn rescan(mut s: State) {
+}

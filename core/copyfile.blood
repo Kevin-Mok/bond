@@ -1,0 +1,33 @@
+/// The on-disk copy format: a 64-byte header then BC7 levels, smallest first. New in Bondly.
+/// Stub: the `copy-format` card fills it in.
+namespace bondcore
+
+/// One BC7 level in a copy file. The `copy-format` card fills it in.
+pub struct Level {}
+
+/// A copy file's header. The `copy-format` card fills it in.
+pub struct CopyHeader {}
+
+pub fn fit(w: u32, h: u32, edge: u32) -> (u32, u32) {
+    (w, h)
+}
+
+pub fn level_bytes(w: u32, h: u32) -> u64 {
+    0u64
+}
+
+pub fn levels(w: u32, h: u32, edge: u32) -> Vec<Level> {
+    Vec.new()
+}
+
+pub fn write_header(h: CopyHeader) -> Vec<u8> {
+    Vec.new()
+}
+
+pub fn read_header(b: [u8]) -> Option<CopyHeader> {
+    .None
+}
+
+pub fn small_prefix(h: CopyHeader) -> u64 {
+    0u64
+}

@@ -1,0 +1,14 @@
+/// Which copies a tile should load, and when. New in Bondly. Stub: the `tiers` card fills it in.
+namespace bondcore
+
+pub fn class_for(px: f32) -> Class {
+    .S
+}
+
+pub fn needs(l: Look, len: u64) -> Vec<Need> {
+    Vec.new()
+}
+
+pub fn best(have: [Class], px: f32) -> Option<Class> {
+    .None
+}
