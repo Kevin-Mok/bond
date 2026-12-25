@@ -1,0 +1,4 @@
+/// The C runs belong here; `bootstrap-contract` adds them.
+namespace bondnative
+
+pub const PRESENT: bool = true

@@ -1,0 +1,15 @@
+namespace bondcore
+
+test "sort_by_flipped_reverses_every_key" {
+    for k in [SortKey.Date, SortKey.Name, SortKey.Size, SortKey.Type] {
+        let start = default_for(k)
+        let there = flipped(start)
+        assert key(there) == k
+        assert descending(there) != descending(start)
+        assert flipped(there) == start
+    }
+    assert descending(default_for(SortKey.Date))
+    assert !descending(default_for(SortKey.Name))
+    assert descending(default_for(SortKey.Size))
+    assert !descending(default_for(SortKey.Type))
+}

@@ -1,0 +1,392 @@
+/// The shared contract, ported from Fondly's `src/types.rs`. Only the orchestrator edits this file.
+namespace bondcore
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Image, Video, Folder, Other }
+
+@derive(Eq, Show)
+pub struct Entry {
+    path: str
+    name: str
+    kind: Kind
+    /// Seconds since the Unix epoch.
+    mtime: i64
+    /// Sort date: the date in the filename if it has one, else `mtime`.
+    taken: i64
+    size: u64
+    /// Seconds since the Unix epoch, where the file system records it.
+    created: Option<i64> = .None
+}
+
+@derive(Copy, Eq, Show)
+pub enum Screen { Grid, Viewer }
+
+@derive(Copy, Eq, Show)
+pub enum Sort {
+    DateDesc
+    DateAsc
+    NameAsc
+    NameDesc
+    SizeDesc
+    SizeAsc
+    TypeAsc
+    TypeDesc
+    /// By `mtime`, not the date in the name.
+    ModifiedDesc
+    ModifiedAsc
+    CreatedDesc
+    CreatedAsc
+    /// By extension alone, not photos first.
+    ExtAsc
+    ExtDesc
+}
+
+@derive(Copy, Eq, Show)
+pub enum SortKey { Date, Name, Size, Type, Modified, Created, Ext }
+
+/// The key this sort orders by.
+pub fn key(sort: Sort) -> SortKey {
+    match sort {
+        Sort.DateDesc | Sort.DateAsc => .Date,
+        Sort.NameAsc | Sort.NameDesc => .Name,
+        Sort.SizeDesc | Sort.SizeAsc => .Size,
+        Sort.TypeAsc | Sort.TypeDesc => .Type,
+        Sort.ModifiedDesc | Sort.ModifiedAsc => .Modified,
+        Sort.CreatedDesc | Sort.CreatedAsc => .Created,
+        Sort.ExtAsc | Sort.ExtDesc => .Ext,
+    }
+}
+
+/// True when this sort runs backwards for its key.
+pub fn descending(sort: Sort) -> bool {
+    sort is .DateDesc | .NameDesc | .SizeDesc | .TypeDesc | .ModifiedDesc | .CreatedDesc | .ExtDesc
+}
+
+/// The same key in the other direction.
+pub fn flipped(sort: Sort) -> Sort {
+    match sort {
+        Sort.DateDesc => .DateAsc,
+        Sort.DateAsc => .DateDesc,
+        Sort.NameAsc => .NameDesc,
+        Sort.NameDesc => .NameAsc,
+        Sort.SizeDesc => .SizeAsc,
+        Sort.SizeAsc => .SizeDesc,
+        Sort.TypeAsc => .TypeDesc,
+        Sort.TypeDesc => .TypeAsc,
+        Sort.ModifiedDesc => .ModifiedAsc,
+        Sort.ModifiedAsc => .ModifiedDesc,
+        Sort.CreatedDesc => .CreatedAsc,
+        Sort.CreatedAsc => .CreatedDesc,
+        Sort.ExtAsc => .ExtDesc,
+        Sort.ExtDesc => .ExtAsc,
+    }
+}
+
+/// The sort a key starts on: newest, A to Z, largest, images first.
+pub fn default_for(key: SortKey) -> Sort {
+    match key {
+        SortKey.Date => .DateDesc,
+        SortKey.Name => .NameAsc,
+        SortKey.Size => .SizeDesc,
+        SortKey.Type => .TypeAsc,
+        SortKey.Modified => .ModifiedDesc,
+        SortKey.Created => .CreatedDesc,
+        SortKey.Ext => .ExtAsc,
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Layout { Grid, List }
+
+@derive(Copy, Eq, Show)
+pub enum Column { Name, Ext, Modified, Created, Size, Length, Items }
+
+@derive(Eq, Show)
+pub struct Prefs {
+    layout: Layout = .Grid
+    thumbs: bool = true
+    sort: Sort = .DateDesc
+    columns: Vec<Column> = []
+}
+
+@derive(Copy, Eq, Show)
+pub enum PickMode { Open, Save, Dir }
+
+@derive(Eq, Show)
+pub struct Filter { label: str, globs: Vec<str> }
+
+@derive(Eq, Show)
+pub struct Pick {
+    mode: PickMode
+    multiple: bool = false
+    out: str
+    dir: Option<str> = .None
+    name: str = ""
+    title: str = ""
+    accept: str = ""
+    filters: Vec<Filter> = []
+    /// The chosen entry of `filters`.
+    filter: Option<u64> = .None
+    /// The file a Save would replace, while the picker asks about it.
+    overwrite: Option<str> = .None
+}
+
+@derive(Copy, Eq, Show)
+pub enum NewKind { File, Folder }
+
+@derive(Eq, Show)
+pub struct Naming {
+    kind: NewKind
+    error: Option<str> = .None
+}
+
+@derive(Copy, Eq)
+pub struct Pane {
+    x: f32
+    y: f32
+    w: f32
+    h: f32
+}
+
+@derive(Copy, Eq)
+pub struct Geo {
+    cols: u64
+    /// A tile's or row's width and height.
+    size: (f32, f32)
+    gap: f32
+    /// True for list rows: a press without travel selects the row under it (a second click opens
+    /// it) instead of clearing the marks.
+    rows: bool
+}
+
+@derive(Eq, Show)
+pub enum Ask { Length(str), Items(str) }
+
+@derive(Copy, Eq, Show)
+pub enum Detail { Length(Option<u32>), Items(Option<u64>) }
+
+/// Viewer position. `zoom` 1.0 fits the window. `pan` is in points from the centred position.
+@derive(Copy, Eq)
+pub struct PhotoView {
+    zoom: f32 = 1.0
+    pan: (f32, f32)
+    quarter_turns: u8 = 0
+}
+
+/// The open tile menu: the entry it is for and the window point it was asked for.
+@derive(Copy, Eq)
+pub struct Menu { at: u64, x: f32, y: f32 }
+
+@derive(Eq)
+pub struct Marquee {
+    from: (f32, f32)
+    to: (f32, f32)
+    geo: Geo
+    /// Marks the box adds to: the old ones with Ctrl, else none.
+    base: Vec<str>
+    /// Marks from before the drag, which Esc restores.
+    before: Vec<str>
+}
+
+/// One key press, as the window decodes it.
+@derive(Eq, Show)
+pub struct KeyPress { key: Key, ctrl: bool = false, shift: bool = false, alt: bool = false }
+
+@derive(Eq, Show)
+pub enum Key {
+    Char { text: str }
+    Enter
+    Escape
+    Backspace
+    Delete
+    Left
+    Right
+    Up
+    Down
+    Home
+    End
+    PageUp
+    PageDown
+    F { n: u8 }
+}
+
+/// What the app must do after an action. `apply` returns these and touches nothing else.
+@derive(Eq, Show)
+pub enum Effect {
+    Quit
+    ShowSelected
+    OpenFile { path: str }
+    Trash { paths: Vec<str> }
+    SavePrefs
+    Fullscreen { on: bool }
+    WritePick { paths: Vec<str> }
+}
+
+/// The copy sizes a tile can show. `Full` is the original, never on disk.
+@derive(Copy, Eq, Show)
+pub enum Class { S, M, K1, K2, Full }
+
+@derive(Copy, Eq, Show)
+pub struct Need { index: u64, class: Class }
+
+/// What the screen needs now, most urgent first.
+@derive(Copy, Eq, Show)
+pub struct Look {
+    cell_px: f32
+    cols: u64
+    rows: u64
+    first: u64
+    last: u64
+    anchor: u64
+    selected: u64
+    viewer: bool
+    video: bool
+}
+
+@derive(Eq, Show)
+pub enum Action {
+    ZoomIn
+    ZoomOut
+    ZoomReset
+    ActualSize
+    /// Move the selection by this many items.
+    Move(i64)
+    /// Move the selection by this many grid rows.
+    Row(i64)
+    First
+    Last
+    Select(u64)
+    Open
+    Back
+    Parent
+    /// Open the folder visited before this one. Grid only.
+    HistoryBack
+    /// Open the folder visited after this one. Grid only.
+    HistoryForward
+    Go(str)
+    RotateCw
+    RotateCcw
+    FullScreen
+    Sidebar
+    AskDelete
+    ConfirmDelete
+    CancelDelete
+    SetSort(Sort)
+    /// List the folder again, keeping the selection by path.
+    Rescan
+    /// Show or hide folder tiles, listing the folder again.
+    ToggleFolders
+    /// Select the first name that starts with this text. Grid only.
+    Type(str)
+    /// Mark or unmark tile `i`, which becomes the anchor. Grid only.
+    ToggleMark(u64)
+    /// Mark every file from the anchor to tile `i`. Grid only.
+    MarkTo(u64)
+    /// Mark every file in the folder. Grid only.
+    MarkAll
+    /// Open the tile menu at a point in window points. Grid only.
+    OpenMenu(u64, (f32, f32))
+    CloseMenu
+    /// Mark or unmark file `i` alone, as its checkbox does. Grid only.
+    ToggleCheck(u64)
+    /// Drop every mark. Grid only.
+    ClearMarks
+    SetLayout(Layout)
+    /// Show or hide previews in the list.
+    ToggleThumbs
+    /// Show or hide a list column.
+    ToggleColumn(Column)
+    /// Open the list header's menu at a point in window points.
+    OpenColumnMenu((f32, f32))
+    /// Ask for a name for a new file or folder. Grid only.
+    AskNew(NewKind)
+    ConfirmNew
+    CancelNew
+    /// Show or hide names that start with a dot.
+    ToggleHidden
+    /// Picker: answer the app with the current choice.
+    PickAccept
+    /// Picker: close without an answer.
+    PickCancel
+    /// Picker: replace the file it asked about.
+    PickOverwrite
+    /// Picker: go back from the replace question.
+    PickKeep
+    PickFilter(u64)
+    /// Picker: look at the selected photo in the viewer.
+    PickPreview
+}
+
+/// Everything the user can see or change. Paths are absolute.
+pub struct State {
+    /// The folder given on the command line, if any.
+    root: Option<str> = .None
+    dir: str
+    subdirs: Vec<str> = []
+    /// Folders visited, oldest first. `history_at` is the one shown.
+    history: Vec<str> = []
+    history_at: u64 = 0
+    entries: Vec<Entry> = []
+    bookmarks: Vec<(str, str)> = []
+    sort: Sort = .DateDesc
+    /// Whether folder tiles lead the grid.
+    show_folders: bool = true
+    /// Letters typed so far, and when they stop counting.
+    typed: str = ""
+    typed_until: Option<i64> = .None
+    selected: u64 = 0
+    screen: Screen = .Grid
+    /// Grid cell side, in points.
+    cell: f32
+    /// A column count the zoom slider picked, kept across grid width changes until another
+    /// zoom control moves the cell size.
+    snap_cols: Option<u64> = .None
+    /// Columns in the last grid layout. `Action.Row` moves by this many items.
+    cols: u64 = 1
+    /// Grid width, in points.
+    grid_w: f32 = 0.0
+    /// Entries on screen in the grid.
+    visible: (u64, u64)
+    /// Window size, in points.
+    win: (f32, f32)
+    /// Device pixels per point.
+    scale: f32 = 1.0
+    view: PhotoView
+    /// 100% was asked for before the full-size photo arrived.
+    actual_pending: bool = false
+    sidebar: bool = true
+    /// Marked files, in entry order. Folders are never marked.
+    marked: Vec<str> = []
+    /// Where a Shift+click range starts.
+    anchor: u64 = 0
+    /// The files the open delete dialog is about.
+    confirm_delete: Option<Vec<str>> = .None
+    /// The open tile menu: its entry and where it was asked for.
+    menu: Option<Menu> = .None
+    error: Option<str> = .None
+    layout: Layout = .Grid
+    /// Whether list rows show previews.
+    list_thumbs: bool = true
+    /// The list's columns. `Name` is always there.
+    columns: Vec<Column> = []
+    /// Lengths and item counts read so far for this folder.
+    details: Map<str, Detail> = Map.new()
+    /// Where the open column menu was asked for.
+    col_menu: Option<(f32, f32)> = .None
+    /// Where view choices are saved.
+    prefs_file: Option<str> = .None
+    /// Whether names that start with a dot are listed.
+    show_hidden: bool = false
+    /// Whether the user chose `selected`, rather than it being the default for a new folder.
+    picked: bool = false
+    /// The drag box, while one is being drawn.
+    marquee: Option<Marquee> = .None
+    /// The open New file or New folder dialog.
+    naming: Option<Naming> = .None
+    /// The text in that dialog.
+    name_edit: str = ""
+    /// What an app asked for, when this window is its picker.
+    pick: Option<Pick> = .None
+    /// The file name in a Save picker.
+    pick_name: str = ""
+}

@@ -1,0 +1,10 @@
+/// `bondly`: the photo and folder window. Its files are added by `bootstrap-contract`.
+Package {
+    name: "bondly"
+    version: "0.1.0"
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "bondcore" }
+        Dep { name: "ui", allow_ffi: true }
+    ]
+}

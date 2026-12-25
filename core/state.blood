@@ -1,0 +1,7 @@
+/// Every change to the app state. A stub here; the join step fills it in.
+namespace bondcore
+
+pub fn apply(mut s: State, a: Action, now_ms: u64) -> Vec<Effect> needs { std.sys.Fs } {
+    let effects: Vec<Effect> = Vec.new()
+    effects
+}

@@ -1,0 +1,9 @@
+.ref
+.worktrees
+.blood/
+/bondly
+*.log
+/pkg/
+/pkg.new/
+.local/
+build/

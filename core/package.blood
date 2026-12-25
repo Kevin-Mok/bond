@@ -1,0 +1,5 @@
+/// `bondcore`: everything the window and the tests share. No drawing code.
+Package {
+    name: "bondcore"
+    version: "0.1.0"
+}

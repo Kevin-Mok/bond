@@ -1,0 +1,5 @@
+/// `bondnative`: the only package that talks to C. Runs are added by `bootstrap-contract`.
+Package {
+    name: "bondnative"
+    version: "0.1.0"
+}

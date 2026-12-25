@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Runs one eco worker on one plan card, in its own worktree and branch.
+set -euo pipefail
+MODEL='opendesign/deepseek-v4.1-flash-eco'
+usage() { echo 'usage: scripts/card CARD [--retry-note "TEXT" | --tree-only]   (exit code is the worker'"'"'s)
+  --tree-only  make the worktree and print its path, but start no worker'; }
+case "${1:-}" in -h|--help) usage; exit 0 ;; '') usage >&2; exit 2 ;; esac
+card=$1; shift
+note='' onlytree=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --retry-note) [ $# -ge 2 ] || { usage >&2; exit 2; }; note=$2; shift 2 ;;
+    --tree-only) onlytree=1; shift ;;
+    *) echo "error: unknown option $1" >&2; exit 2 ;;
+  esac
+done
+root=$(cd "$(dirname "$(git -C "$(dirname "$0")" rev-parse --path-format=absolute --git-common-dir)")" && pwd)
+cd "$root"
+row="| **\`$card\`**"
+awk -v p="$row" 'index($0, p) == 1 { found = 1 } END { exit found ? 0 : 1 }' plans/bondly.md \
+  || { echo "error: no card $card in the plan" >&2; exit 2; }
+[ -f prompts/bondly-card.md ] || { echo "error: prompts/bondly-card.md is missing" >&2; exit 2; }
+
+state=${XDG_STATE_HOME:-$HOME/.local/state}/handoff-sa
+mkdir -p "$state"
+log="$state/bondly-$card-$(date +%Y%m%dT%H%M%S).log"
+printf 'log: %s\n' "$log"
+
+tree=.worktrees/bondly-$card
+if [ ! -d "$tree" ]; then
+  if git show-ref --verify --quiet "refs/heads/bondly-$card"; then
+    git worktree add -q "$tree" "bondly-$card"
+  else
+    git worktree add -q "$tree" -b "bondly-$card"
+  fi
+fi
+[ -e "$tree/.ref" ] || ln -s "$root/.ref" "$tree/.ref"
+"$tree/scripts/vendor"
+if [ "$onlytree" -eq 1 ]; then echo "$root/$tree"; exit 0; fi
+
+command -v opencode >/dev/null || { echo "error: opencode is not on PATH" >&2; exit 2; }
+prompt=$(sed "s/{{CARD}}/$card/g" prompts/bondly-card.md)
+[ -z "$note" ] || prompt="$prompt
+
+Previous attempt failed: $note"
+export PATH="$HOME/.blood/bin:$PATH"
+set +e
+( cd "$root/$tree" && opencode run -m "$MODEL" "$prompt" ) 2>&1 | tee "$log"
+rc=${PIPESTATUS[0]}
+set -e
+exit "$rc"
