@@ -1,0 +1,57 @@
+--- a/pkg/ui/linux/x11_linux.c
++++ b/pkg/ui/linux/x11_linux.c
+@@ -1368,11 +1368,44 @@
+     return true;
+ }
+ 
++// The desktop's scale from `Xft.dpi`, as toolkits read it: 135 dpi is 1.40625 (135/96), and
++// 1.0 when the resource is unset, unreadable or out of range, so a plain X server stays one
++// point per pixel. The resource lives in the root window's RESOURCE_MANAGER string, which `xrdb`
++// and a desktop session at login write.
++static float x11_dpi_scale(LinuxShell *s) {
++    xcb_atom_t res = intern(s->xcb, "RESOURCE_MANAGER");
++    if (res == XCB_ATOM_NONE) return 1.0f;
++    xcb_get_property_reply_t *r = xcb_get_property_reply(
++        s->xcb, xcb_get_property(s->xcb, 0, s->xroot, res, XCB_ATOM_STRING, 0u, 256u), NULL);
++    if (!r) return 1.0f;
++    float sc = 1.0f;
++    int vlen = xcb_get_property_value_length(r);
++    if (r->format == 8u && vlen > 0) {
++        char buf[1025];
++        size_t n = (size_t)vlen < sizeof(buf) - 1u ? (size_t)vlen : sizeof(buf) - 1u;
++        memcpy(buf, xcb_get_property_value(r), n);
++        buf[n] = '\0';
++        // A `name<TAB>value` line, as xrdb writes it: `Xft.dpi<TAB>135`.
++        const char *p = strstr(buf, "Xft.dpi");
++        if (p) {
++            p += 7;
++            while (*p == ' ' || *p == '\t' || *p == ':') p++;
++            if (*p >= '0' && *p <= '9') {
++                double dpi = strtod(p, NULL);
++                // Below 48 dpi or above 480 dpi is no desktop scale anyone sets: keep 1.0.
++                if (dpi >= 48.0 && dpi <= 480.0) sc = (float)(dpi / 96.0);
++            }
++        }
++    }
++    free(r);
++    return sc;
++}
++
+ UI_LINUX_INTERNAL bool open_x11(LinuxShell *s) {
+     int screen_num = 0;
+     s->xcb = xcb_connect(NULL, &screen_num);
+     if (!s->xcb || xcb_connection_has_error(s->xcb)) return false;
+-    s->scale = 1.0f;
++    s->scale = 1.0f; // until the root's resources are read below
+     const xcb_setup_t *setup = xcb_get_setup(s->xcb);
+     if (!setup) return false;
+     xcb_screen_iterator_t it = xcb_setup_roots_iterator(setup);
+@@ -1380,6 +1413,8 @@
+     xcb_screen_t *scr = it.data;
+     if (!scr) return false;
+     s->xroot = scr->root;
++    // The desktop's own scale, read from the root's resources once at open.
++    s->scale = x11_dpi_scale(s);
+     s->xscr_w = scr->width_in_pixels;
+     s->xscr_h = scr->height_in_pixels;
+     s->x11_min_kc = setup->min_keycode;

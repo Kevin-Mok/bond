@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Checks the X11 host patches, each on its own `xvfb-run` server with no window manager:
+# buttons (XTest clicks of 2 and 3), scale (Xft.dpi 135 is 1.40625), drag (an XDND target reads
+# the URI list). Prints `PASS host NAME` per check and exits non-zero if any fails.
+set -uo pipefail
+case "${1:-}" in
+-h | --help)
+    echo "usage: scripts/check-host [buttons|scale|drag ...]   (default: all three)"
+    exit 0
+    ;;
+esac
+cd "$(dirname "$0")/.." || exit 2
+export PATH="$HOME/.blood/bin:$PATH" BLOOD_CC="${BLOOD_CC:-$PWD/scripts/cc}"
+out=$PWD/build/check-host
+mkdir -p "$out"
+fail() { echo "FAIL host $1: $2"; exit 1; }
+
+# The five UI patches have to apply to a fresh copy of the packages before anything can be checked.
+scripts/vendor || fail all "scripts/vendor"
+blood check core native app || fail all "blood check"
+blood build bondly.spike_host.main -o "$out/spike-host" || fail all "blood build"
+# shellcheck disable=SC2046 # the pkg-config lists are meant to split into words
+"$BLOOD_CC" -O1 -Wall -Wextra -Werror $(pkg-config --cflags xcb) scripts/host/drag_target.c \
+    -o "$out/drag-target" $(pkg-config --libs xcb) || fail drag "the XDND target did not build"
+
+names=()
+for n in "$@"; do names+=("$n"); done
+[ "${#names[@]}" -gt 0 ] || names=(buttons scale drag)
+for n in "${names[@]}"; do
+    case "$n" in
+    buttons | scale | drag)
+        # `-noreset` keeps the server state (the `Xft.dpi` property in particular) alive between
+        # the short-lived clients a check starts; without it every client exit wipes the root.
+        xvfb-run -a -s "-screen 0 1920x1080x24 -noreset" bash "scripts/host/$n.sh" "$out" \
+            || fail "$n" "the check failed"
+        ;;
+    *) fail "$n" "unknown check" ;;
+    esac
+done

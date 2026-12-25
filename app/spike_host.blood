@@ -1,0 +1,124 @@
+/// `host-patches` check app: one window that reports what the X11 host did with right and middle
+/// buttons, the desktop scale taken from `Xft.dpi`, and a drag-out to another app. `scripts/check-host`
+/// runs each mode under `xvfb-run` and reads its lines.
+namespace bondly.spike_host
+
+const W_PT: f32 = 640.0
+const H_PT: f32 = 480.0
+const TITLE: str = "bondly host check"
+const EVENTS: u64 = 64u64
+/// The drag mode's wait before it offers the list, so a target started first can be under the pointer.
+const DRAG_WAIT_MS: u64 = 200u64
+
+fn on_off(on: bool) -> str {
+    if on { "1" } else { "0" }
+}
+
+fn button_name(b: ui.Button) -> str {
+    match b {
+        ui.Button.Right => "right"
+        ui.Button.Middle => "middle"
+        ui.Button.Left => "left"
+    }
+}
+
+/// One log line. The script reads these; a line is worth the flush it costs here.
+fn say(s: str) needs { std.sys.Stdio } {
+    let b = std.bytes.of_str(s)
+    if try { std.sys.Stdio.write_out(b.view_of())?; true } catch { std.sys.IoError { .. } => false } { return }
+    std.sys.Stdio.eprintln("host: a log line was lost")
+}
+
+/// Logs every button press and release with the button the toolkit decodes from `mods`, and stops
+/// once the middle and the right button have both gone down and come back up.
+fn run_buttons(sh: ui.Window, seconds: u64) -> u8 needs { ui.WindowHost, std.sys.Stdio } {
+    let ev = std.buf.filled<ui.engine.HostEvent>(EVENTS, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
+    let start = std.perf.now_ns()
+    let right = false
+    let middle = false
+    loop {
+        let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0u64, EVENTS)
+        let n = ui.Window.poll(sh, 20u64, mut into)
+        let i: u64 = 0u64
+        while i < n {
+            let e = into[i]
+            if e.kind == ui.engine.EV_DOWN || e.kind == ui.engine.EV_UP {
+                let name = button_name(ui.engine.button_from_mods(e.mods))
+                let what: str = if e.kind == ui.engine.EV_DOWN { "down" } else { "up" }
+                say("event=${what} button=${name} mods=${e.mods.to_u64()}\n")
+                if name == "right" && e.kind == ui.engine.EV_UP { right = true }
+                if name == "middle" && e.kind == ui.engine.EV_UP { middle = true }
+            }
+            i += 1u64
+        }
+        let t = (std.perf.now_ns() - start) / 1000000u64
+        if (right && middle) || t >= seconds * 1000u64 { break }
+    }
+    say("seen right_up=${on_off(right)} middle_up=${on_off(middle)}\n")
+    if right && middle { 0u8 } else { 1u8 }
+}
+
+/// The desktop scale this host took from `Xft.dpi`, in hundred-thousandths (1.40625 is 140625).
+fn run_scale(sh: ui.Window) -> u8 needs { ui.WindowHost, std.sys.Stdio } {
+    match ui.Window.window_display(sh) {
+        .Some(m) => {
+            let v = (m.scale * 100000.0f32 + 0.5f32).to_u64()
+            say("scale_100k=${v}\n")
+            0u8
+        }
+        .None => {
+            say("scale_100k=none\n")
+            1u8
+        }
+    }
+}
+
+/// Offers one file to the window under the pointer; the target's own log shows what it read.
+fn run_drag(mut sh: ui.Window, path: str) -> u8 needs { ui.WindowHost, std.sys.Stdio, std.sys.Clock } {
+    std.time.sleep(std.time.millis(DRAG_WAIT_MS.to_i64()))
+    let paths: Vec<str> = [path.clone()]
+    let took = sh.drag_files(paths)
+    say("drag=${on_off(took)}\n")
+    if took { 0u8 } else { 1u8 }
+}
+
+fn run() -> u8 needs { ui.WindowHost, std.sys.Stdio, std.sys.Clock, std.sys.Env } {
+    let mode = "buttons"
+    let path = ""
+    let seconds: u64 = 6u64
+    let args = std.os.args()
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a = args[i].clone()
+        if a == "--mode" && i + 1u64 < args.len() {
+            mode = args[i + 1u64].clone()
+            i += 1u64
+        } else if a == "--path" && i + 1u64 < args.len() {
+            path = args[i + 1u64].clone()
+            i += 1u64
+        } else if a == "--seconds" && i + 1u64 < args.len() {
+            seconds = try { std.text.parse_u64(args[i + 1u64])? } catch {
+                std.Malformed { .. } => 6u64
+                std.Overflow { .. } => 6u64
+            }
+            i += 1u64
+        }
+        i += 1u64
+    }
+    let sh = ui.Window.open(W_PT, H_PT, TITLE, .Dark, .Standard {})
+    defer sh.close()
+    if !sh.is_open() {
+        say("window=none\n")
+        return 2u8
+    }
+    sh.set_visible(true)
+    if mode == "scale" { return run_scale(sh) }
+    if mode == "drag" { return run_drag(mut sh.clone(), path) }
+    run_buttons(sh, seconds)
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { ui.WindowHost } {
+        run()
+    }
+}

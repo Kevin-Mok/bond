@@ -1,0 +1,30 @@
+--- a/pkg/ui/linux/x11_linux.c
++++ b/pkg/ui/linux/x11_linux.c
+@@ -1147,6 +1147,13 @@
+     return x11_translate_xkb_mods(mods, live, xkb, s->x11_mod_preserve, lock);
+ }
+ 
++// Pointer buttons ride in `HostEvent.mods` bits 16..17 (`ui.engine.BUTTON_MASK`), as the shared
++// decoder `ui.engine.button_from_mods` reads them: 1 is the right button, 2 the middle one, and 0
++// means the left button when the bits are clear.
++#define UI_BUTTON_SHIFT  16u
++#define UI_BUTTON_RIGHT  1u
++#define UI_BUTTON_MIDDLE 2u
++
+ // Use the event's snapshot without changing the keyboard state on every motion.
+ static uint32_t x11_pointer_mods(const LinuxShell *s, uint16_t state) {
+     uint8_t mods = x11_state_mods(s, state);
+@@ -1221,6 +1228,13 @@
+                 if (bp->detail == 1) {
+                     push_point(s, type == XCB_BUTTON_PRESS ? EV_DOWN : EV_UP, x11_pointer_mods(s, bp->state),
+                                bp->event_x / effective_scale(s), bp->event_y / effective_scale(s));
++                } else if (bp->detail == 2 || bp->detail == 3) {
++                    // Right and middle go up to the toolkit like left does, with the button in the
++                    // mods bits the shared decoder expects; wheel buttons 4 and 5 scroll instead.
++                    uint32_t bits = x11_pointer_mods(s, bp->state)
++                                  | ((bp->detail == 3 ? UI_BUTTON_RIGHT : UI_BUTTON_MIDDLE) << UI_BUTTON_SHIFT);
++                    push_point(s, type == XCB_BUTTON_PRESS ? EV_DOWN : EV_UP, bits,
++                               bp->event_x / effective_scale(s), bp->event_y / effective_scale(s));
+                 } else if (type == XCB_BUTTON_PRESS && (bp->detail == 4 || bp->detail == 5)) {
+                     ui_linux_push(s, (HostEvent){ .kind = EV_SCROLL, .mods = x11_pointer_mods(s, bp->state),
+                                                  .b = (bp->detail == 4 ? 24 : -24) * 16, .t_ns = mono_ns() });

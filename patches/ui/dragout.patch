@@ -1,0 +1,465 @@
+--- a/pkg/ui/linux/x11_linux.c
++++ b/pkg/ui/linux/x11_linux.c
+@@ -170,6 +170,13 @@
+     size_t            len;
+     bool              owns_sel;
+     bool              has_local;
++    // The drag-out source: the XDND selection it owns while a drag is in flight, and the URI list
++    // it serves from there. `atom_uri_list` is `text/uri-list`, the only type offered.
++    xcb_atom_t        atom_drag_selection;
++    xcb_atom_t        atom_uri_list;
++    bool              owns_drag;
++    uint8_t          *drag_buf;
++    size_t            drag_len;
+     uint8_t          *pend;
+     size_t            pend_len;
+     uint64_t          pend_ns;
+@@ -210,6 +217,7 @@
+     }
+     if (slot) {
+         free(slot->buf);
++        free(slot->drag_buf);
+         free(slot->pend);
+         free(slot->read_buf);
+         memset(slot, 0, sizeof(*slot));
+@@ -225,6 +233,7 @@
+     for (uint32_t i = 0u; i < UI_MAX_WINDOWS; i++) {
+         if (g_x11_clip[i].owner == s) {
+             free(g_x11_clip[i].buf);
++            free(g_x11_clip[i].drag_buf);
+             free(g_x11_clip[i].pend);
+             free(g_x11_clip[i].read_buf);
+             memset(&g_x11_clip[i], 0, sizeof(g_x11_clip[i]));
+@@ -353,6 +362,24 @@
+                 notify.property = prop;
+             }
+         }
++    } else if (cs && cs->owns_drag && cs->atom_drag_selection != XCB_ATOM_NONE
++               && sr->selection == cs->atom_drag_selection) {
++        // A drag's target asks `XdndSelection` for the file list; it is the only type offered.
++        xcb_atom_t prop = sr->property != XCB_ATOM_NONE ? sr->property : sr->target;
++        if (sr->target == cs->atom_targets && cs->atom_targets != XCB_ATOM_NONE) {
++            xcb_atom_t atoms[2] = { cs->atom_targets, cs->atom_uri_list };
++            uint32_t na = cs->atom_uri_list != XCB_ATOM_NONE ? 2u : 1u;
++            xcb_change_property(s->xcb, XCB_PROP_MODE_REPLACE, sr->requestor, prop, XCB_ATOM_ATOM, 32u, na, atoms);
++            notify.property = prop;
++        } else if (cs->drag_buf && cs->drag_len > 0u
++                   && (sr->target == cs->atom_uri_list || x11_clip_is_text_target(cs, sr->target))) {
++            uint64_t max_bytes = (uint64_t)xcb_get_maximum_request_length(s->xcb) * 4uLL;
++            if (max_bytes > 1024uLL && (uint64_t)cs->drag_len <= max_bytes - 1024uLL) {
++                xcb_change_property(s->xcb, XCB_PROP_MODE_REPLACE, sr->requestor, prop, sr->target, 8u,
++                                    (uint32_t)cs->drag_len, cs->drag_buf);
++                notify.property = prop;
++            }
++        }
+     }
+     xcb_send_event(s->xcb, 0, sr->requestor, XCB_EVENT_MASK_NO_EVENT, (const char *)&notify);
+     xcb_flush(s->xcb);
+@@ -365,6 +392,300 @@
+     return a;
+ }
+ 
++// --- XDND drag out ---
++//
++// A drag source: while the pointer is over a window that accepts drops (`XdndAware`), offer the
++// file list as `text/uri-list` on the `XdndSelection` atom and answer the target's selection
++// request. The handshake is the XDND protocol's ClientMessages: Enter, Position, Status, Drop and
++// (version 5) Finished. Nothing changes when no window accepts the drop.
++
++#define XDND_VERSION    5u
++#define XDND_ACCEPT_NS  500000000uLL
++#define XDND_HOLD_NS    3000000000uLL
++
++typedef struct {
++    xcb_atom_t enter, position, status, drop, finished, selection, aware, action_copy, uri_list;
++} XdndAtoms;
++
++typedef struct {
++    LinuxShell   *s;
++    X11ClipState *cs;
++    XdndAtoms     atoms;
++    xcb_window_t  source;
++    xcb_window_t  target;
++    uint32_t      time;
++    bool          accepted;
++    bool          finished;
++    bool          finished_ok;
++    bool          served;
++} X11Drag;
++
++static void x11_dnd_atoms(LinuxShell *s, XdndAtoms *a) {
++    a->enter = intern(s->xcb, "XdndEnter");
++    a->position = intern(s->xcb, "XdndPosition");
++    a->status = intern(s->xcb, "XdndStatus");
++    a->drop = intern(s->xcb, "XdndDrop");
++    a->finished = intern(s->xcb, "XdndFinished");
++    a->selection = intern(s->xcb, "XdndSelection");
++    a->aware = intern(s->xcb, "XdndAware");
++    a->action_copy = intern(s->xcb, "XdndActionCopy");
++    a->uri_list = intern(s->xcb, "text/uri-list");
++}
++
++// The version a window advertises for drops; 0 when it accepts none.
++static uint32_t x11_dnd_version(LinuxShell *s, xcb_window_t win, xcb_atom_t aware) {
++    xcb_get_property_reply_t *r = xcb_get_property_reply(
++        s->xcb, xcb_get_property(s->xcb, 0, win, aware, XCB_GET_PROPERTY_TYPE_ANY, 0u, 1u), NULL);
++    if (!r) return 0u;
++    uint32_t v = 0u;
++    if (r->format == 32u && xcb_get_property_value_length(r) >= 4) {
++        v = ((const uint32_t *)xcb_get_property_value(r))[0];
++    }
++    free(r);
++    return v;
++}
++
++// The window under the pointer that accepts a drop: the innermost one, then its ancestors. The
++// pointer starts on the root, so the walk descends first and then climbs.
++static xcb_window_t x11_dnd_target(LinuxShell *s, xcb_atom_t aware, int32_t *rx, int32_t *ry) {
++    xcb_window_t win = s->xroot;
++    int32_t px = 0, py = 0;
++    for (uint32_t depth = 0u; depth < 64u; depth++) {
++        xcb_query_pointer_reply_t *qp = xcb_query_pointer_reply(s->xcb, xcb_query_pointer(s->xcb, win), NULL);
++        if (!qp) return XCB_WINDOW_NONE;
++        bool same = qp->same_screen != 0;
++        xcb_window_t child = qp->child;
++        px = qp->root_x;
++        py = qp->root_y;
++        free(qp);
++        if (!same || child == XCB_WINDOW_NONE) break;
++        win = child;
++    }
++    while (win != XCB_WINDOW_NONE && win != s->xroot) {
++        // Version 3 is the oldest that carries an action in Position; anything newer works too.
++        if (x11_dnd_version(s, win, aware) >= 3u) {
++            if (rx) *rx = px;
++            if (ry) *ry = py;
++            return win;
++        }
++        xcb_query_tree_reply_t *tr = xcb_query_tree_reply(s->xcb, xcb_query_tree(s->xcb, win), NULL);
++        if (!tr) return XCB_WINDOW_NONE;
++        xcb_window_t parent = tr->parent;
++        free(tr);
++        win = parent;
++    }
++    return XCB_WINDOW_NONE;
++}
++
++static bool x11_dnd_pointer(LinuxShell *s, bool *held, int32_t *x, int32_t *y) {
++    xcb_query_pointer_reply_t *qp = xcb_query_pointer_reply(s->xcb, xcb_query_pointer(s->xcb, s->xroot), NULL);
++    if (!qp) return false;
++    if (held) *held = (qp->mask & XCB_BUTTON_MASK_1) != 0u;
++    if (x) *x = qp->root_x;
++    if (y) *y = qp->root_y;
++    free(qp);
++    return true;
++}
++
++// Root coordinates packed as XDND's signed 16-bit pair in one 32-bit word.
++static uint32_t x11_dnd_pos(int32_t x, int32_t y) {
++    return (((uint32_t)x & 0xFFFFu) << 16) | ((uint32_t)y & 0xFFFFu);
++}
++
++static void x11_dnd_send(LinuxShell *s, xcb_window_t to, xcb_atom_t type, uint32_t d0,
++                         uint32_t d1, uint32_t d2, uint32_t d3, uint32_t d4) {
++    xcb_client_message_event_t ev;
++    memset(&ev, 0, sizeof(ev));
++    ev.response_type = XCB_CLIENT_MESSAGE;
++    ev.format = 32u;
++    ev.window = to;
++    ev.type = type;
++    ev.data.data32[0] = d0;
++    ev.data.data32[1] = d1;
++    ev.data.data32[2] = d2;
++    ev.data.data32[3] = d3;
++    ev.data.data32[4] = d4;
++    xcb_send_event(s->xcb, 0, to, XCB_EVENT_MASK_NO_EVENT, (const char *)&ev);
++    xcb_flush(s->xcb);
++}
++
++// URI bytes that need no escaping: the unreserved set plus `/`, which a path separator is.
++static bool x11_uri_safe(uint8_t c) {
++    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
++        || c == '-' || c == '_' || c == '.' || c == '~' || c == '/';
++}
++
++// The length of the `text/uri-list` body for NUL-separated absolute paths: `file://` (the path's
++// own leading `/` makes three), the escaped path and CRLF per line.
++static uint64_t x11_uri_len(const uint8_t *paths, uint64_t len) {
++    uint64_t total = 0u, at = 0u;
++    while (at < len) {
++        uint64_t end = at;
++        while (end < len && paths[end] != 0u) end++;
++        if (end > at) {
++            total += 9u; // "file://" and "\r\n"
++            for (uint64_t k = at; k < end; k++) total += x11_uri_safe(paths[k]) ? 1u : 3u;
++        }
++        at = end + 1u;
++    }
++    return total;
++}
++
++static size_t x11_uri_fill(const uint8_t *paths, uint64_t len, uint8_t *out) {
++    static const char hex[] = "0123456789ABCDEF";
++    size_t at_out = 0u;
++    uint64_t at = 0u;
++    while (at < len) {
++        uint64_t end = at;
++        while (end < len && paths[end] != 0u) end++;
++        if (end > at) {
++            memcpy(out + at_out, "file://", 7u);
++            at_out += 7u;
++            for (uint64_t k = at; k < end; k++) {
++                uint8_t c = paths[k];
++                if (x11_uri_safe(c)) {
++                    out[at_out++] = c;
++                } else {
++                    out[at_out++] = '%';
++                    out[at_out++] = (uint8_t)hex[c >> 4];
++                    out[at_out++] = (uint8_t)hex[c & 15u];
++                }
++            }
++            out[at_out++] = '\r';
++            out[at_out++] = '\n';
++        }
++        at = end + 1u;
++    }
++    return at_out;
++}
++
++// Whether the pump may stop: the target accepted, the button came up, or the target finished.
++static bool x11_dnd_done(X11Drag *d, uint32_t mode) {
++    if (mode == 0u) return d->accepted;
++    if (mode == 1u) {
++        bool held = true;
++        (void)x11_dnd_pointer(d->s, &held, NULL, NULL);
++        return !held;
++    }
++    return d->finished;
++}
++
++// Drains the drag's own replies and selection requests until `mode` is met or the deadline passes.
++// Other events are dropped: the pointer is outside this window for the whole drag.
++static void x11_dnd_pump(X11Drag *d, uint64_t until_ns, uint32_t mode) {
++    LinuxShell *s = d->s;
++    while (!x11_dnd_done(d, mode)) {
++        uint64_t now = mono_ns();
++        if (now >= until_ns) break;
++        int64_t left_ms = (int64_t)((until_ns - now) / 1000000uLL);
++        // A short wait keeps the button-up check and a target's late request both responsive.
++        int timeout = left_ms > 20 ? 20 : (left_ms < 1 ? 1 : (int)left_ms);
++        struct pollfd pfd = { .fd = xcb_get_file_descriptor(s->xcb), .events = POLLIN, .revents = 0 };
++        int pr = poll(&pfd, 1u, timeout);
++        if (pr < 0) {
++            if (errno == EINTR) continue;
++            break;
++        }
++        xcb_generic_event_t *ev;
++        while ((ev = xcb_poll_for_event(s->xcb)) != NULL) {
++            uint8_t kind = ev->response_type & 0x7Fu;
++            if (kind == XCB_SELECTION_REQUEST) {
++                const xcb_selection_request_event_t *sr = (const xcb_selection_request_event_t *)ev;
++                if (sr->selection == d->atoms.selection) {
++                    x11_clip_handle_request(s, d->cs, sr);
++                    d->served = true;
++                }
++            } else if (kind == XCB_CLIENT_MESSAGE) {
++                const xcb_client_message_event_t *cm = (const xcb_client_message_event_t *)ev;
++                if (cm->type == d->atoms.status && cm->data.data32[0] == d->target) {
++                    // Bit 0 of XdndStatus's flags says the target accepts at this position.
++                    if ((cm->data.data32[1] & 1u) != 0u) d->accepted = true;
++                } else if (cm->type == d->atoms.finished && cm->data.data32[0] == d->target) {
++                    d->finished = true;
++                    d->finished_ok = (cm->data.data32[1] & 1u) != 0u;
++                }
++            } else if (kind == XCB_SELECTION_CLEAR) {
++                const xcb_selection_clear_event_t *sc = (const xcb_selection_clear_event_t *)ev;
++                if (d->cs && sc->selection == d->atoms.selection) d->cs->owns_drag = false;
++            }
++            free(ev);
++        }
++    }
++}
++
++// Offers `paths` (NUL-separated absolute paths) to the window under the pointer and drops them
++// there when the button comes up. True only when a target took the list.
++UI_LINUX_INTERNAL bool x11_drag_files(LinuxShell *s, const uint8_t *paths, uint64_t len) {
++    if (!s || !s->xcb || s->dead || xcb_connection_has_error(s->xcb) || !s->xwin) return false;
++    if (!paths || len == 0u) return false;
++    uint64_t uri_len = x11_uri_len(paths, len);
++    if (uri_len == 0u) return false;
++    X11ClipState *cs = x11_clip_find(s);
++    if (!cs) cs = x11_clip_acquire(s);
++    if (!cs) return false;
++    X11Drag d;
++    memset(&d, 0, sizeof(d));
++    d.s = s;
++    d.cs = cs;
++    d.source = s->xwin;
++    x11_dnd_atoms(s, &d.atoms);
++    if (d.atoms.enter == XCB_ATOM_NONE || d.atoms.position == XCB_ATOM_NONE
++        || d.atoms.status == XCB_ATOM_NONE || d.atoms.drop == XCB_ATOM_NONE
++        || d.atoms.selection == XCB_ATOM_NONE || d.atoms.aware == XCB_ATOM_NONE
++        || d.atoms.uri_list == XCB_ATOM_NONE || d.atoms.action_copy == XCB_ATOM_NONE) {
++        return false;
++    }
++    int32_t px = 0, py = 0;
++    d.target = x11_dnd_target(s, d.atoms.aware, &px, &py);
++    // Nothing under the pointer wants files: the selection, the clipboard and the screen stay as
++    // they were.
++    if (d.target == XCB_WINDOW_NONE) return false;
++    uint8_t *list = malloc((size_t)uri_len);
++    if (!list) return false;
++    size_t listed = x11_uri_fill(paths, len, list);
++    if (listed == 0u) {
++        free(list);
++        return false;
++    }
++    free(cs->drag_buf);
++    cs->drag_buf = list;
++    cs->drag_len = listed;
++    cs->atom_drag_selection = d.atoms.selection;
++    cs->atom_uri_list = d.atoms.uri_list;
++    cs->owns_drag = true;
++    // A drag's timestamp should be its button event's. Nothing records pointer times, so the last
++    // key release's server time serves: old but valid, and CurrentTime (0) only before any event.
++    d.time = s->x11_last_rel_time;
++    xcb_set_selection_owner(s->xcb, s->xwin, d.atoms.selection, d.time);
++    xcb_flush(s->xcb);
++    bool ok = false;
++    // Enter offers one type, so data[2] carries it and the TypeList flag stays clear.
++    x11_dnd_send(s, d.target, d.atoms.enter, d.source, (uint32_t)XDND_VERSION, d.atoms.uri_list,
++                 (uint32_t)XCB_ATOM_NONE, (uint32_t)XCB_ATOM_NONE);
++    x11_dnd_send(s, d.target, d.atoms.position, d.source, 0u, x11_dnd_pos(px, py), d.time, d.atoms.action_copy);
++    x11_dnd_pump(&d, mono_ns() + XDND_ACCEPT_NS, 0u);
++    if (d.accepted) {
++        // A real drag lets go before anything lands; wait for that release, but never forever.
++        if (!x11_dnd_done(&d, 1u)) x11_dnd_pump(&d, mono_ns() + XDND_HOLD_NS, 1u);
++        bool held = true;
++        if (x11_dnd_pointer(s, &held, &px, &py) && !held) {
++            // The drop lands where the pointer let go: the target reads the last position sent.
++            x11_dnd_send(s, d.target, d.atoms.position, d.source, 0u, x11_dnd_pos(px, py), d.time, d.atoms.action_copy);
++            x11_dnd_send(s, d.target, d.atoms.drop, d.source, 0u, d.time, 0u, 0u);
++            x11_dnd_pump(&d, mono_ns() + XDND_ACCEPT_NS, 2u);
++            ok = d.finished ? d.finished_ok : d.served;
++        }
++    }
++    // Hand the selection back: the target has the list, or refused it.
++    xcb_set_selection_owner(s->xcb, XCB_WINDOW_NONE, d.atoms.selection, d.time);
++    xcb_flush(s->xcb);
++    cs->owns_drag = false;
++    free(cs->drag_buf);
++    cs->drag_buf = NULL;
++    cs->drag_len = 0u;
++    return ok;
++}
++
+ static void x11_set_identity(LinuxShell *s) {
+     // EWMH §5.13 requires WM_CLIENT_MACHINE (no trailing NUL) whenever _NET_WM_PID is published.
+     char host[256];
+@@ -1249,6 +1570,9 @@
+                 cs->buf = NULL;
+                 cs->len = 0u;
+                 x11_clip_clear_pend(cs);
++            } else if (cs && cs->atom_drag_selection != XCB_ATOM_NONE && sc->selection == cs->atom_drag_selection) {
++                // Another window took the drag selection: this drag can serve nothing more.
++                cs->owns_drag = false;
+             }
+         } else if (type == XCB_SELECTION_REQUEST) {
+             x11_clip_handle_request(s, cs, (const xcb_selection_request_event_t *)ev);
+--- a/pkg/ui/linux/shell_linux.c
++++ b/pkg/ui/linux/shell_linux.c
+@@ -1821,6 +1821,14 @@
+     return 0u;
+ }
+ 
++// Offers NUL-separated absolute paths to the window under the pointer as a `text/uri-list` drag,
++// dropping them where the button comes up. 1 only when a target took the list.
++uint64_t blood_linux_drag_files(uint64_t host, const uint8_t *paths, uint64_t paths_len) {
++    BORROW_SHELL(s, host);
++    if (!s || s->dead || s->kind != UI_SURFACE_XCB || !s->xcb || !s->xwin) return 0u;
++    return x11_drag_files(s, paths, paths_len) ? 1u : 0u;
++}
++
+ static int cmp_u64(const void *a, const void *b) {
+     uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+     return (x > y) - (x < y);
+@@ -2231,6 +2239,9 @@
+ uint64_t blood_ui_window_display(uint64_t host, UiDisplayMetrics *out, uint64_t out_cap) {
+     return blood_linux_window_display(host, out, out_cap);
+ }
++uint64_t blood_ui_drag_files(uint64_t host, const uint8_t *paths, uint64_t paths_len) {
++    return blood_linux_drag_files(host, paths, paths_len);
++}
+ 
+ uint64_t blood_ui_set_ui_scale(uint64_t host, uint64_t scale_milli) {
+     BORROW_SHELL(s, host);
+@@ -2554,6 +2565,12 @@
+     return 0;
+ }
+ 
++uint64_t blood_linux_drag_files(uint64_t host, const uint8_t *paths, uint64_t paths_len) {
++    (void)host; (void)paths; (void)paths_len;
++    errno = ENOSYS;
++    return 0;
++}
++
+ uint64_t blood_linux_close(uint64_t host) {
+     if (host != 0) errno = ENOSYS;
+     return 0;
+@@ -2651,6 +2668,9 @@
+ uint64_t blood_ui_window_display(uint64_t host, UiDisplayMetrics *out, uint64_t out_cap) {
+     return blood_linux_window_display(host, out, out_cap);
+ }
++uint64_t blood_ui_drag_files(uint64_t host, const uint8_t *paths, uint64_t paths_len) {
++    return blood_linux_drag_files(host, paths, paths_len);
++}
+ uint64_t blood_ui_set_ui_scale(uint64_t host, uint64_t scale_milli) {
+     (void)host; (void)scale_milli; errno = ENOSYS; return 0u;
+ }
+--- a/pkg/ui/linux/shell_linux.h
++++ b/pkg/ui/linux/shell_linux.h
+@@ -341,6 +341,7 @@
+ UI_LINUX_INTERNAL uint64_t x11_set_window_level(LinuxShell *s, uint64_t level);
+ UI_LINUX_INTERNAL uint64_t x11_toggle_fullscreen(LinuxShell *s);
+ UI_LINUX_INTERNAL void     x11_set_title(LinuxShell *s);
++UI_LINUX_INTERNAL bool     x11_drag_files(LinuxShell *s, const uint8_t *paths, uint64_t len);
+ UI_LINUX_INTERNAL uint64_t fill_x11_display(LinuxShell *s, bool at_pointer, UiDisplayMetrics *out);
+ 
+ #endif // UI_LINUX_HAS_SHELL
+--- a/pkg/ui/host/abi.blood
++++ b/pkg/ui/host/abi.blood
+@@ -516,6 +516,11 @@
+     /// values in `0..=65535`. Returns `1` on success, or `0` on an invalid/closed host, rejected
+     /// slot/syntax/limit, or when unsupported (e.g. Linux/Windows).
+     fn font_features(host: u64, face: u64, features: [u8]) -> u64 = "blood_ui_font_features"
++
++    // --- File drag out (X11 XDND; returns 0 on hosts without a drag source) ---
++    /// Offers `paths` (NUL-separated absolute paths) to the window under the pointer as one drag
++    /// carrying `text/uri-list`; 1 only when a target took the list.
++    fn drag_files(host: u64, paths: [u8]) -> u64 = "blood_ui_drag_files"
+ }
+ 
+ /// Raw native-pointer binding for `Window.bind_external`. Kept separate from `WindowHost`
+--- a/pkg/ui/window/shell.blood
++++ b/pkg/ui/window/shell.blood
+@@ -976,6 +976,20 @@
+     ui.WindowHost.screenshot(sh.core.host_handle(), pb.view_of()) == 1u64
+ }
+ 
++/// Offers `paths` to the window under the pointer as one `text/uri-list` drag, dropping them where
++/// the button comes up. True only when a target took the list; otherwise nothing changed.
++pub fn Window.drag_files(mut sh: ui.Window, paths: [str]) -> bool needs { ui.WindowHost } {
++    let host = sh.core.host_handle()
++    if host == 0u64 || paths.len == 0u64 { return false }
++    // The list arrives NUL-separated and the host splits it there: no path contains a NUL.
++    let body = std.bytes.Bytes.with_capacity(paths.len * 128u64)
++    for i in 0u64..paths.len {
++        body.push_str(paths[i].clone())
++        body.push_byte(0u8)
++    }
++    ui.WindowHost.drag_files(host, body.view_of()) == 1u64
++}
++
+ /// Queries the backing target's physical pixel dimensions `(w, h)` with zero allocations
+ /// (`PixelSize { w: 0, h: 0 }` when closed or headless without a GPU).
+ @budget(max_heap_allocs: 0)
