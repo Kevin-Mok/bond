@@ -36,3 +36,28 @@ Counts: 16 correct (1 after a fix), 5 incorrect, 1 unresolved.
 `video-spike` verdict: pass. Findings for the join step: mpv replaces its own X window when it reconfigures the video output, so re-query `x11_child` every frame; `Loaded` arrives at 0.4-0.8 s but the first frame only about 4.4 s later (the real signal is `MPV_EVENT_PLAYBACK_RESTART`, currently `.Other` in bvid); `sh.pixel_size()` returns 0 on a live window, so take the size from X11; a player that does not exit needs `quit` before close. The window id arrives with `video-spike`, so step 4 has three patches left.
 
 `host-patches` verdict: pass. Three patches, three checks in `xvfb-run`, `PASS host buttons`, `PASS host scale`, `PASS host drag`. Open for later: the drag uses the last key-release server time because no pointer timestamps are recorded; `drag_files` pumps its own X events while it runs, so call it as the pointer leaves; scale is read once at open; Wayland gets none of the three; `pkg/ui/ui_host_abi_gen.h`'s byte-count test was already stale before these patches.
+
+## Wave 1 cards (2026-12-25)
+
+All 12 wave-1 cards PASSed on their first attempt; no prompt fix was needed. `scripts/check` per card and `scripts/merge-card` per merge both exit 0, and the full suite grew from 17 to 179 tests.
+
+| Card | PASS line | Merged |
+|---|---|---|
+| `sorting` | `PASS core/sorting.blood 4 tests` | `791d9f6` |
+| `copy-format` | `PASS core/copyfile.blood 15 tests` | `7ced974` |
+| `fs-list` | `PASS core/fsmodel.blood 21 tests` | `b660a2e` |
+| `zoom-math` | `PASS core/zoom.blood 6 tests` | `4067a7c` |
+| `mosaic` | `PASS core/mosaic.blood 10 tests` | `16ed9db` |
+| `prefs-labels` | `PASS core/listing.blood 5 tests` | `38aacb2` |
+| `marquee` | `PASS core/marquee.blood 7 tests` | `3c3b518` |
+| `details` | `PASS core/details.blood 4 tests` | `c634807` |
+| `pick-args` | `PASS core/pick.blood 7 tests` | `fd6e04e` |
+| `keys` | `PASS core/keys.blood 28 tests` | `6b42bb4` |
+| `tiers` | `PASS core/tiers.blood 18 tests` | `d13d0d0` |
+| `sharp-cap` | `PASS core/sharpcap.blood 12 tests` | `73db08f` |
+
+Judgement calls recorded rather than hidden:
+- Two `keys` test expectations were corrected to Fondly's Escape order (`CloseMenu` with a menu open, nothing with a drag open), which I re-read in `src/keys.rs` myself.
+- `tiers` test counts moved because `Look.last` is exclusive, proven by Fondly's `visible = 8..11`; the new count is pinned by a full `pairs(v) == ...` string, not loosened.
+- Where Blood cannot express a Rust case, the card says so: `bad-\xff.txt` became `bad-é.txt` (paths are `str`), `created_date_is_read` needs a birth time Linux does not expose here, `missing_directory_is_an_error` sees an empty listing because `list_with` has no error channel, and Blood has no `Key::Tab` variant.
+- Tests only write in `std.r#test.TempDir`; nothing touched a real photo folder or `fondly/.local`.

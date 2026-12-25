@@ -388,6 +388,8 @@ No command in this plan has run yet in `bondly`, because the folder is empty. Th
 - [x] 3 `bc7-spike` go, `glide-spike` fallback, `video-spike` pass (2026-12-25)
 - [x] 4 `host-patches` (buttons, `Xft.dpi` scale, XDND drag-out; the window id came with `video-spike`, 2026-12-25)
 - [ ] 5 Wave 1, wave 2, wave 3
+  - [x] Wave 1 (12 cards, 2026-12-25): every card PASSed on its first attempt. `sorting` 4, `zoom-math` 6, `mosaic` 10, `prefs-labels` 5, `fs-list` 21, `marquee` 7, `details` 4, `pick-args` 7, `keys` 28, `tiers` 18, `copy-format` 15, `sharp-cap` 12. Merged from `791d9f6` to `73db08f`; full suite 179 passed.
+  - [ ] Wave 2: `state-nav` done early (29 tests, `0ecf824`); `state-marks` next, then `state-viewer`, `naming`, `pool`, `view-sidebar`, `view-list`, `view-dialogs`.
 - [ ] 6 Join
 - [ ] 7 `install`
 - [ ] Verification 1-8, evidence recorded here
