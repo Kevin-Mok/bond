@@ -1,0 +1,128 @@
+#!/usr/bin/env bash
+# glide-spike: builds the 500-tile app, runs it once (a live window on :1 for the screenshot, then a
+# headless timed run), measures each frame and each sampled tile rect, and prints one summary line.
+# Exit 0 only when nothing jumped and no frame took more than 33 ms.
+set -euo pipefail
+mode=glide
+case "${1:-}" in
+-h | --help)
+    echo "usage: scripts/spike-glide [--snap]   (--snap measures the fallback: no glide, instant reflow)"
+    echo "writes build/spike-glide and prints frames=N p99_ms=X max_ms=Y max_step_px=Z jumps=J"
+    exit 0
+    ;;
+'') ;;
+--snap) mode=snap ;;
+*)
+    echo "error: unknown option $1" >&2
+    exit 2
+    ;;
+esac
+cd "$(dirname "$0")/.."
+out=build/spike-glide
+mkdir -p "$out"
+export PATH="$HOME/.blood/bin:$PATH" BLOOD_CC="${BLOOD_CC:-$PWD/scripts/cc}"
+
+# 1. The spike app.
+blood build bondly.spike_glide.main -o "$out/spike-glide"
+
+# 2. One live run on :1, falling back to a dedicated Xvfb only when :1 cannot open a window.
+display=:1
+xvfb_pid=""
+if ! xdpyinfo -display :1 >/dev/null 2>&1; then
+    display=:99
+    Xvfb :99 -screen 0 3840x2160x24 >/dev/null 2>&1 &
+    xvfb_pid=$!
+    trap 'if [ -n "$xvfb_pid" ]; then kill "$xvfb_pid" 2>/dev/null || true; fi' EXIT
+    sleep 1
+    echo "display=:99 (Xvfb; :1 could not open a window)" >&2
+else
+    echo "display=:1" >&2
+fi
+rm -f "$out/frames.txt" "$out/rects.txt" "$out/shot.png" "$out/app.log"
+args=()
+if [ "$mode" = snap ]; then args=(--snap); fi
+DISPLAY=$display "$out/spike-glide" "${args[@]}" >"$out/app.log" 2>&1 &
+pid=$!
+# The app paints its live window for six seconds; wait for it, raise it, and capture that window.
+found=""
+for _ in $(seq 1 120); do
+    if DISPLAY=$display xdotool search --name "bondly glide spike" >/dev/null 2>&1; then
+        found=1
+        break
+    fi
+    sleep 0.2
+done
+if [ -n "$found" ]; then
+    wid=$(DISPLAY=$display xdotool search --name "bondly glide spike" | head -1)
+    # A Vulkan swapchain's pixels are not in the window's X pixmap, so capture the composited screen
+    # after raising the window and crop to its geometry.
+    DISPLAY=$display xdotool windowraise "$wid" >/dev/null 2>&1 || true
+    DISPLAY=$display xdotool windowactivate --sync "$wid" >/dev/null 2>&1 || true
+    sleep 1
+    geom=$(DISPLAY=$display xwininfo -id "$wid" 2>/dev/null || true)
+    wx=$(sed -n 's/^  Absolute upper-left X:  //p' <<<"$geom")
+    wy=$(sed -n 's/^  Absolute upper-left Y:  //p' <<<"$geom")
+    ww=$(sed -n 's/^  Width: //p' <<<"$geom")
+    wh=$(sed -n 's/^  Height: //p' <<<"$geom")
+    if [ -n "$ww" ] && [ -n "$wh" ]; then
+        DISPLAY=$display import -window root "$out/full.png" 2>/dev/null || true
+        convert "$out/full.png" -crop "${ww}x${wh}+${wx:-0}+${wy:-0}" +repage "$out/shot.png" 2>/dev/null || mv "$out/full.png" "$out/shot.png"
+    else
+        DISPLAY=$display import -window root "$out/shot.png" 2>/dev/null || true
+    fi
+else
+    echo "warning: the live window never appeared, so shot.png is missing" >&2
+fi
+rc=0
+wait "$pid" || rc=$?
+[ "$rc" -eq 0 ] || {
+    echo "error: the spike app exited $rc" >&2
+    tail -20 "$out/app.log" >&2
+    exit 1
+}
+
+[ -s "$out/frames.txt" ] || {
+    echo "error: the spike app wrote no frames.txt" >&2
+    exit 1
+}
+[ -s "$out/rects.txt" ] || {
+    echo "error: the spike app wrote no rects.txt" >&2
+    exit 1
+}
+
+# 3. The summary. A frame's work is its own reported span; a jump is a sampled tile whose rect
+#    moved more than 0.6 of the current column pitch in one frame while the column count held.
+frames=$(grep -c '^frame=' "$out/rects.txt")
+p99=$(awk -F' us=' '{print $2}' "$out/frames.txt" | sort -n | awk -v n="$frames" 'NR==int((n*99+99)/100){print; exit}')
+max=$(awk -F' us=' '{print $2}' "$out/frames.txt" | sort -n | tail -1)
+p99_ms=$(awk -v v="${p99:-0}" 'BEGIN{printf "%.2f", v/1000}')
+max_ms=$(awk -v v="${max:-0}" 'BEGIN{printf "%.2f", v/1000}')
+read -r max_step jumps < <(awk -F'[ =]' '
+$1 == "frame" { f = $2; cols = $4; pitch = $6; next }
+{
+    if ($3 == "missing" || $1 != "tag") { delete seen[$2]; next }
+    tag = $2; x = $4; y = $6
+    if (tag in seen) {
+        if (f == seen[tag] + 1) {
+            dx = x - pxx[tag]; if (dx < 0) dx = -dx
+            dy = y - pyy[tag]; if (dy < 0) dy = -dy
+            d = (dx > dy ? dx : dy)
+            if (d > maxstep) maxstep = d
+            if (cols == pcols[tag] && d > 0.6 * pitch) jumps++
+        }
+    }
+    seen[tag] = f; pcols[tag] = cols; pxx[tag] = x; pyy[tag] = y
+}
+END { printf "%.2f %d\n", maxstep, jumps }
+' "$out/rects.txt")
+echo "frames=$frames p99_ms=$p99_ms max_ms=$max_ms max_step_px=$max_step jumps=$jumps"
+
+awk -v p="$p99_ms" -v m="$max_ms" -v j="$jumps" -v n="$frames" \
+    'BEGIN{ exit (n == 480 && p <= 33.0 && m <= 33.0 && j == 0) ? 0 : 1 }' || {
+    echo "error: the gate failed (need 480 frames, max_ms <= 33, jumps = 0)" >&2
+    exit 1
+}
+[ "$mode" = snap ] || [ -s "$out/shot.png" ] || {
+    echo "error: no screenshot at $out/shot.png" >&2
+    exit 1
+}

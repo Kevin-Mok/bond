@@ -1,0 +1,281 @@
+/// `glide-spike`: do 500 tiles glide to their new places while the column count changes, or do they
+/// jump? Each tile keeps a stable key and a `View.shared` tag, so a reflow can FLIP it from where it
+/// was shown. The app records each frame's work and the rects of 50 sampled tags (every tenth tile),
+/// so the script can count per-frame hops while the columns stay put. One live window for the
+/// screenshot and one headless timed run for the numbers.
+namespace bondly.spike_glide
+
+const DIR: str = "build/spike-glide"
+const W_PT: f32 = 1920.0
+const H_PT: f32 = 1080.0
+const TILES: u64 = 500u64
+const SAMPLES: u64 = 50u64
+const SAMPLE_EVERY: u64 = 10u64
+const GAP: f32 = 6.0
+const FRAME_NS: u64 = 16666667u64
+const PHASE_FRAMES: u64 = 30u64
+const PHASES: u64 = 16u64
+const FRAMES: u64 = PHASE_FRAMES * PHASES
+/// One tile size per phase, so the column count really changes every half second.
+const SIZES: [f32; 8] = [96.0, 128.0, 160.0, 192.0, 224.0, 256.0, 288.0, 320.0]
+/// Wheel points per frame while the view scrolls between changes; below 0.6 of the smallest
+/// column pitch, so a smooth scroll never looks like a jump.
+const SCROLL_DY: f32 = 8.0
+
+@derive(Copy, Eq) pub enum Msg { Quit }
+
+@derive(Copy) pub struct Spike {
+    tile: f32 = 96.0
+    /// The plan's fallback: no glide, so every tile lands on its new rect in the reflow frame.
+    snap: bool = false
+    quit: bool = false
+}
+
+fn cols_for(tile: f32) -> u64 {
+    let fit = (W_PT / (tile + GAP)).to_u64()
+    if fit < 1u64 { 1u64 } else { fit }
+}
+
+/// The tile size for frame `f`: a new one every phase.
+fn tile_for(f: u64) -> f32 {
+    SIZES[(f / PHASE_FRAMES) % 8u64]
+}
+
+/// A wheel scroll happens between the column changes, never on the frame one lands.
+fn scrolling(f: u64) -> bool {
+    let at = f % PHASE_FRAMES
+    at >= 6u64 && at < PHASE_FRAMES
+}
+
+/// Scroll down for half the window and back up for the rest, so the offset stays near the top and
+/// the reflow is not compounded by a long one-way scroll.
+fn scroll_dir(f: u64) -> f32 {
+    let at = f % PHASE_FRAMES
+    if at < 18u64 { SCROLL_DY } else { -SCROLL_DY }
+}
+
+fn say(s: str) needs { std.sys.Stdio } {
+    let b = std.bytes.of_str(s)
+    try { std.sys.Stdio.write_out(b.view_of())? } catch { std.sys.IoError { .. } => {} }
+}
+
+fn style_bg(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(ui.Color.srgb(16u8, 18u8, 22u8, 1.0)) })
+}
+
+/// Saturated colours, far apart, so a screenshot shows the tile edges plainly.
+fn tile_rgb(i: u64) -> (u8, u8, u8) {
+    let pal: [u8; 24] = [255u8, 0u8, 0u8, 0u8, 255u8, 0u8, 0u8, 0u8, 255u8, 255u8, 255u8, 0u8,
+                         0u8, 255u8, 255u8, 255u8, 0u8, 255u8, 128u8, 128u8, 128u8, 255u8, 255u8, 255u8]
+    let k = (i % 8u64) * 3u64
+    (pal[k], pal[k + 1u64], pal[k + 2u64])
+}
+
+/// 500 flat tiles in one stable grid: the container key and each tile's key stay the same while
+/// the column count changes, so every tile keeps its node and `Style.animate` FLIPs it from where it
+/// was shown to where layout puts it. `Style.transition` selects the spring; each tile also carries
+/// its own `View.shared` tag, which only hands a rect across when a node id changes. The whole grid
+/// scrolls inside one scroll view.
+fn draw(s: Spike, mut v: ui.View<Msg>) {
+    let st = style_bg(mut v)
+    let cols = cols_for(s.tile)
+    let curve: ui.Transition = if s.snap { .Snap } else { .Curve(ui.motion.DRIFT.enter) }
+    let tracks: Vec<ui.GridTrack> = Vec.with_capacity<ui.GridTrack>(cols)
+    for c in 0..cols { tracks.push(ui.GridTrack.Fixed { pt: s.tile }) }
+    v.scroll("root", ui.Box { h: .Fill, w: .Fill, gap: GAP, style: st }) { mut v =>
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Quit)
+        v.grid("grid", ui.Box { h: .Hug, w: .Hug, gap: GAP }, tracks.view_of()) { mut v =>
+            for i in 0..TILES {
+                let (red, green, blue) = tile_rgb(i)
+                let ts = v.style(ui.Style {
+                    bg: .Some(ui.Color.srgb(red, green, blue, 1.0))
+                    transition: curve
+                    animate: true
+                })
+                v.col("t$i", ui.Box { w: .Fixed { pt: s.tile }, h: .Fixed { pt: s.tile }, style: ts }) { mut v =>
+                    v.shared("t$i")
+                }
+            }
+        }
+    }
+}
+
+fn on(mut s: Spike, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Quit => { s.quit = true; cmds.quit() }
+    }
+    move cmds
+}
+
+/// The node the frame tagged `tag`, or none when the tag never entered this frame.
+fn find_tag(tags: Vec<ui.engine.Share>, tag: ui.Id) -> Option<u64> {
+    for s in tags {
+        if s.tag == tag { break Option<u64>.Some { value: s.node.to_u64() } }
+    } else { Option<u64>.None }
+}
+
+fn push_f(mut b: str, v: f32) {
+    b.push_f32(v, 3u8)
+}
+
+/// One frame's header and the rect of every sampled tag, appended to `lines`.
+fn record(sc: ui.Scene<Msg>, s: Spike, f: u64, mut lines: Vec<str>) {
+    let cols = cols_for(s.tile)
+    let head: str = "frame=$f cols=$cols pitch="
+    push_f(mut head, s.tile + GAP)
+    lines.push(head)
+    for k in 0..SAMPLES {
+        let i = k * SAMPLE_EVERY
+        let tag = ui.key("t$i")
+        let line: str = "tag=$i"
+        match find_tag(sc.slab.shown.tags, tag) {
+            .Some(node) => {
+                let r = sc.slab.shown.presented[node]
+                line.push(" x=")
+                push_f(mut line, r.x)
+                line.push(" y=")
+                push_f(mut line, r.y)
+                line.push(" w=")
+                push_f(mut line, r.w)
+                line.push(" h=")
+                push_f(mut line, r.h)
+            }
+            .None => { line.push(" missing") }
+        }
+        lines.push(line)
+    }
+}
+
+fn line(f: u64, us: u64) -> str {
+    let s: str = "frame="
+    std.text.push_u64(mut s, f)
+    s.push(" us=")
+    std.text.push_u64(mut s, us)
+    s
+}
+
+/// Waits until the GPU has finished the frame just submitted; false when it stays busy too long.
+fn wait_fence(sh: ui.Window) -> bool needs { ui.WindowHost } {
+    let host = sh.core.host_handle()
+    if host == 0u64 { return false }
+    loop (i: u64 = 0u64) {
+        if ui.WindowHost.gpu_fence(host, 0u64) == 0u64 { break true }
+        if i >= 100000u64 { break false }
+        continue(i + 1u64)
+    }
+}
+
+/// Drives one 60 Hz frame of the spike: the tick, then the wheel when this frame scrolls, then the
+/// draw and its present. `us` comes back as the frame's work span.
+fn frame_at(mut sc: ui.Scene<Msg>, mut sh: ui.Window, mut s: Spike, f: u64, text: ui.OutlineText) -> (bool, u64) needs { ui.WindowHost } {
+    let t0 = std.perf.now_ns()
+    sc.input_with(mut s, .Tick { now_ns: f * FRAME_NS }, draw, on)
+    if scrolling(f) {
+        sc.input_with(mut s, ui.Input.Wheel { x: W_PT * 0.5, y: H_PT * 0.5, dy: scroll_dir(f) }, draw, on)
+    }
+    // The tile size lives in the app, not the engine, so ask for a redraw every frame; a scroll spring
+    // alone would only repaint the stale declaration.
+    sc.invalidate()
+    let kind = sc.step_with(s, mut sh, text, draw)
+    if !(kind is ui.engine.FrameKind.Idle) {
+        let _ = sh.present_offscreen(mut sc, kind, sc.wants_frame())
+    }
+    let _ = wait_fence(sh)
+    let us = (std.perf.now_ns() - t0) / 1000u64
+    (s.quit, us)
+}
+
+/// Walks the window through the same 8 s for a screenshot, then closes it.
+fn show(hold_ms: u64, snap: bool) -> u8 needs { ui.WindowHost, std.sys.Stdio, std.sys.Clock } {
+    let sh = ui.Window.open(W_PT, H_PT, "bondly glide spike", .Dark, .Standard {})
+    defer sh.close()
+    if !sh.is_open() { say("spike: the window did not open\n"); return 2u8 }
+    let sc = ui.Scene.open<Msg>(4096u64, W_PT, H_PT)
+    sc.prefer(.Full)
+    let text = ui.OutlineText {}
+    let ev = std.buf.filled<ui.engine.HostEvent>(64u64, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
+    let s = Spike { snap: snap }
+    let start = std.perf.now_ns()
+    let f: u64 = 0u64
+    loop {
+        s.tile = tile_for(f)
+        let t0 = std.perf.now_ns()
+        sc.input_with(mut s, .Tick { now_ns: f * FRAME_NS }, draw, on)
+        if scrolling(f) {
+            sc.input_with(mut s, ui.Input.Wheel { x: W_PT * 0.5, y: H_PT * 0.5, dy: scroll_dir(f) }, draw, on)
+        }
+        // The tile size changes every phase in the app, not the engine, so redraw every frame.
+        sc.invalidate()
+        let kind = sc.step_with(s, mut sh, text, draw)
+        if !(kind is ui.engine.FrameKind.Idle) {
+            let _ = sh.present(mut sc, kind, sc.wants_frame())
+        }
+        let open = {
+            let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0u64, 64u64)
+            sh.poll_inputs_with(0u64, mut into, mut sc, mut s, text, draw, on)
+        }
+        if !open || s.quit || (std.perf.now_ns() - start) / 1000000u64 >= hold_ms { break }
+        let us = (std.perf.now_ns() - t0) / 1000u64
+        if us < 16000u64 {
+            let rest = ((16000u64 - us) / 1000u64).to_i64()
+            if rest > 0i64 { std.time.sleep(std.time.millis(rest)) }
+        }
+        f += 1u64
+    }
+    0u8
+}
+
+/// Times all `FRAMES` frames on a headless target, where a frame ends when the GPU is done, and
+/// writes both files the script reads.
+fn timed(snap: bool) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let sh = ui.Window.open(W_PT, H_PT, "bondly glide timed", .Dark, .Headless { scale: .Scale1x })
+    defer sh.close()
+    if !sh.is_open() { say("spike: the headless target did not open\n"); return 2u8 }
+    let sc = ui.Scene.open<Msg>(4096u64, W_PT, H_PT)
+    sc.prefer(.Full)
+    let text = ui.OutlineText {}
+    let ev = std.buf.filled<ui.engine.HostEvent>(64u64, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
+    let s = Spike { snap: snap }
+    let frames: Vec<str> = Vec.with_capacity<str>(FRAMES)
+    let rects: Vec<str> = Vec.with_capacity<str>(FRAMES * (SAMPLES + 1u64))
+    for f in 0..FRAMES {
+        s.tile = tile_for(f)
+        let (quit, us) = frame_at(mut sc, mut sh, mut s, f, text)
+        let ln = line(f, us)
+        say("$ln\n")
+        frames.push(ln)
+        record(sc, s, f, mut rects)
+        let open = {
+            let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0u64, 64u64)
+            sh.poll_inputs_with(0u64, mut into, mut sc, mut s, text, draw, on)
+        }
+        if !open || quit { break }
+        if us < 16000u64 {
+            let rest = ((16000u64 - us) / 1000u64).to_i64()
+            if rest > 0i64 { std.time.sleep(std.time.millis(rest)) }
+        }
+    }
+    let body: str = ""
+    for ln in frames { body.push(ln); body.push("\n") }
+    try { std.sys.write_text("$DIR/frames.txt", body)? } catch { std.sys.IoError { .. } => { say("spike: frames.txt did not write\n") } }
+    let rb: str = ""
+    for ln in rects { rb.push(ln); rb.push("\n") }
+    try { std.sys.write_text("$DIR/rects.txt", rb)? } catch { std.sys.IoError { .. } => { say("spike: rects.txt did not write\n") } }
+    say("spike: frames=${frames.len()} sampled=$SAMPLES\n")
+    0u8
+}
+
+/// The one option is the plan's fallback: `--snap` measures reflow without a glide.
+fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env } {
+    let snap = false
+    for arg in std.os.args() {
+        if arg == "--snap" { snap = true }
+    }
+    let shown = show(6000u64, snap)
+    if shown != 0u8 { return shown }
+    timed(snap)
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { ui.WindowHost } { run() }
+}
