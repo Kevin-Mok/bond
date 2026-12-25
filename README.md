@@ -8,7 +8,7 @@ Every photo you keep is a piece of your life parked on a disk you will open twic
 
 The name is the relation. Blood is the language; the bond is what you have with the files.
 
-> **Status: spikes, no viewer.** 2026-12-25: `bc7-spike` go (600 tiles, p99 6.5-7.8 ms, 36-37 MP/s on one thread), `glide-spike` fallback (tiles snap; fades and scaling stay), `video-spike` pass (mpv inside bond's window for 30 s with no blank frame), host patches pass (right/middle buttons, `Xft.dpi` scale, drag out). bvid's `Screen.resize`/`hide`/`show` and `Event.Restart` are vendored (bvid `711b45f`); Restart lands ~4.5 s before the first frame, so the halfway picture covers the gap. No viewer yet: four cards are merged (`sorting`, `copy-format`, `fs-list`, `state-nav`), and 18 card stubs wait for their ported Rust tests. Design and cards: [plans/bondly.md](plans/bondly.md).
+> **Status: the viewer is being joined.** 2026-12-25: all 22 worker cards are merged and every one passes its `scripts/check` (last full run 329 tests); the three spikes are decided — `bc7-spike` go, `glide-spike` fallback (tiles snap, fades and scaling stay), `video-spike` pass (mpv inside bond's window for 30 s, no blank sample); host patches pass. Join stage 1 is in: `core/state.blood` dispatches every action (`PASS core/state.blood 10 tests`). Stage 2 `native/build.blood` blocked on the decode runs still returning `BOND_STUB` in `native/shim.c`, a gap the plan never assigned; the join owns that file now and is filling it ([postmortem](docs/postmortem/2026-12-25-join-build-shim-stub.md)). `app/main.blood` is still a 4-line stub, so there is no viewer window yet. Design and cards: [plans/bondly.md](plans/bondly.md).
 >
 > `bond` is the working name. Code identifiers, this directory, the plan file and the GitHub repository keep `bondly` until the rename card runs.
 
@@ -43,16 +43,27 @@ Also proven and recorded in [checks.md](.harness/bondly/checks.md): an mpv child
 
 The screenshots come from `scripts/readme-capture`, which opens the spike window on a private Xvfb with software Vulkan, so no desktop window or private data can appear in the shot.
 
+## What The Merged Cards Already Do
+
+Each capability below is a merged card with its ported Rust tests, not a mock-up; the app that wires them together is the join, still in progress.
+
+- `fs-list` lists real folders, bookmarks and mounted drives; `sorting` orders them by name, date, size or kind.
+- `state-nav` and `keys` handle keyboard movement, history, typing and full screen; `marquee` and `state-marks` select and mark ranges.
+- `tiers` picks the smallest copy that covers the pixels on screen and `pool` keeps those pages on the GPU, so a zoom swaps a mip instead of decoding a file.
+- `copy-format` fixes the on-disk pages — a 64-byte header, levels smallest first, each `ceil(w/4) * ceil(h/4) * 16` bytes — and `sharp-cap` keeps sharp copies under the configured cap (`sharp_cap_gb`) by evicting the oldest first, and refuses to delete any name that is not 32 hex digits plus `.bl` in a two-hex-digit folder.
+- `pick-state` and `view-pickbar` give the Trash flow its confirmation and bar. The viewer window itself is the join's remaining work.
+
 ## What Exists Today
 
 - `workspace.blood` with the `bondcore`, `bondnative` and `bondly` packages.
 - `core/types.blood`: `Kind`, `Entry`, `Sort`, `SortKey`, `Screen`, `Prefs`, `Pick`, `Naming`, `Pane`, `Geo`, `Ask`, `Action`, `State`, and the new `Key`, `KeyPress`, `Effect`, `Class`, `Need`, `Look`.
-- `core/state.blood`: the `apply` stub the join step replaces.
-- `native/shim.c`: six C runs; `bond_bc7` is real, plus the X11 child-window helpers the video spike needs.
+- `core/state.blood`: `apply` sends every action to its card and owns the rules no card owns (`PASS core/state.blood 10 tests`).
+- `native/shim.c`: `bond_bc7` is real, plus the X11 child-window helpers the video spike needs; the JPEG and HEIC decode runs and `bond_halve` still return `BOND_STUB`, and join stage 2 is filling them now.
 - `patches/ui/{bc7,x11-id,buttons,scale,dragout}.patch`: BC7 page layers with mips, the X11 window id, right/middle buttons, `Xft.dpi` scale, XDND drag out.
-- Spikes: `app/spike_{bc7,glide,video,host}.blood` with `scripts/{spike-bc7,spike-glide,spike-video,check-host}`.
+- Spikes: `app/spike_{bc7,glide,video,host}.blood` with `scripts/{spike-bc7,spike-bc7-runs,spike-glide,spike-video,check-host}`.
 - `scripts/vendor`, `cc`, `card`, `check`, `merge-card`, `fixtures`, `readme-capture`; the `blood-tui` skill.
-- 22 card stubs under `core/` and `app/`, each with an empty `_tests.blood`.
+- All 22 cards merged under `core/` and `app/`, each with the Rust tests it ported; `scripts/check` is green on every file, and the last full run was 329 tests.
+- `app/main.blood` is the 4-line stub the join replaces: no window, no grid, no viewer yet.
 
 ## Build And Check
 
