@@ -198,7 +198,7 @@ Kevin's choice at about 22:15: one eco worker does each step, one at a time. The
 | **`glide-spike`**: `View.shared` on 500 tiles while the column count changes | No frame above 33 ms; tiles do not jump while scrolling | Drop the glide, keep fades and scaling |
 | **`video-spike`**: mpv child window moved, resized and full-screened for 30 s in i3 | No flicker, controls stay visible, keys reach Bondly | After 3 attempts: open `bvid FILE` in its own window, tell Kevin |
 
-4. **`host-patches`**: mouse buttons, `Xft.dpi` scale, window id, file drag-out. One patch file each, each with a check run in `xvfb-run`.
+4. **`host-patches`**: mouse buttons, `Xft.dpi` scale, file drag-out (the window id came with `video-spike`). One patch file each, each with a check run in `xvfb-run`.
 5. **Launch the worker cards**, then review and merge each.
 6. **Join**: `core/state.blood`, `native/build.blood`, `app/{main,app,loader,grid,viewer,video,scenes,bench}.blood`. These hold the speed-critical behaviour, so Claude writes them.
 7. **`install`**: `scripts/install [--uninstall] [--portal]`, `packaging/bondly.desktop`. `fondly-portal` already accepts `FONDLY_BIN`, so it can run `bondly --pick` unchanged.
@@ -383,7 +383,7 @@ No command in this plan has run yet in `bondly`, because the folder is empty. Th
 
 - [x] 1 `bootstrap`, `bootstrap-contract`
 - [ ] 2 `bvid-contract`
-- [ ] 3 `video-spike` (bc7-spike: go 2026-12-25; glide-spike: fallback 2026-12-25, snap kept)
+- [x] 3 `bc7-spike` go, `glide-spike` fallback, `video-spike` pass (2026-12-25)
 - [ ] 4 `host-patches`
 - [ ] 5 Wave 1, wave 2, wave 3
 - [ ] 6 Join
