@@ -76,3 +76,11 @@ Judgement calls recorded rather than hidden:
 | `view-dialogs` | `PASS app/dialogs.blood 10 tests` (MIN 6) | `40070c4` |
 
 `state-marks` reuses `nav.select`, marquee's private `sync_marks` and `pick.pick_shows`; four Rust tests stay with `core/state.blood` because they gate `apply`, and `rescan` cannot report a failed listing because `list_with` has no error channel. The whole-workspace `blood test` shows 57 failures inside vendored `pkg/` suites (ABI hash, `verify` seeds); `blood test core` is 200/200 and the merge gate is green.
+
+## Wave 3 (2026-12-25)
+
+| Card | PASS line | Merged |
+|---|---|---|
+| `pick-state` | `PASS core/pick_state.blood 23 tests` (MIN 9) | `da25117` |
+
+`pick-state` keeps `pick_name` as a plain `str`, so `view-pickbar` owns the text selection; `pick_multi` is a new public gate until `apply` lands; `pick_filter` reuses `rescan` and so clears errors as a side effect; `pick_cancel` returns `Effect.Quit` for the join.
