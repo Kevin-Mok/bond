@@ -11,11 +11,9 @@ pub shareable extern service BondSys {
     priv fn heif_rgba(src: [u8], stored_thumb: u32, threads: u32, mut out: [u8]) -> i32 = "bond_heif_rgba"
     priv fn halve(rgba: [u8], w: u32, h: u32, mut out: [u8]) -> i32 = "bond_halve"
     priv fn bc7(rgba: [u8], w: u32, h: u32, mut out: [u8]) -> i32 = "bond_bc7"
-    /// X11 control for the video's child window, built in only when the package sets `BOND_X11`.
+    /// X11 control for the video's child window. Window changes go through bvid's `Screen`;
+    /// these read geometry and find mpv's own child window. Built in only when the package sets `BOND_X11`.
     priv fn x11_init() -> i32 = "bond_x11_init"
-    priv fn x11_resize(win: u64, w: u32, h: u32) -> i32 = "bond_x11_resize"
-    priv fn x11_move(win: u64, x: i32, y: i32) -> i32 = "bond_x11_move"
-    priv fn x11_unmap(win: u64) -> i32 = "bond_x11_unmap"
     /// `mut w` and `mut h` are the C `uint32_t *` out parameters: a window's client size.
     priv fn x11_size(win: u64, mut w: u32, mut h: u32) -> i32 = "bond_x11_size"
     /// `mut out` is the C `uint64_t *out`: the first child window of `parent`.
@@ -66,21 +64,6 @@ pub fn bc7(rgba: [u8], w: u32, h: u32, mut out: [u8]) -> bool needs { BondSys } 
 /// `XInitThreads` runs before any Xlib connection exists.
 pub fn x11_init() -> bool needs { BondSys } {
     BondSys.x11_init() == 0
-}
-
-/// Resizes an X11 window of this process (the video's child window, in pixels).
-pub fn x11_resize(win: u64, w: u32, h: u32) -> bool needs { BondSys } {
-    win != 0u64 && w > 0u32 && h > 0u32 && BondSys.x11_resize(win, w, h) == 0
-}
-
-/// Moves an X11 window of this process to `(x, y)` inside its parent, in pixels.
-pub fn x11_move(win: u64, x: i32, y: i32) -> bool needs { BondSys } {
-    win != 0u64 && BondSys.x11_move(win, x, y) == 0
-}
-
-/// Unmaps (hides) an X11 window of this process.
-pub fn x11_hide(win: u64) -> bool needs { BondSys } {
-    win != 0u64 && BondSys.x11_unmap(win) == 0
 }
 
 /// A window's client size in pixels. `.None` when the X server knows no such window.

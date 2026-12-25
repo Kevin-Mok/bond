@@ -197,6 +197,38 @@ fn on(mut s: Spike, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     move cmds
 }
 
+/// Hides the video window: X11 unmaps it, so the app's halfway picture shows until the player
+/// has a real frame. bvid's calls take effect at `Screen.flush`.
+fn video_hide(s: bvnative.Screen, win: u64) needs { bvnative.XSys } {
+    bvnative.Screen.hide(s, win)
+    bvnative.Screen.flush(s)
+}
+
+/// Shows the video window again after `video_hide`, once the player has a picture.
+fn video_show(s: bvnative.Screen, win: u64) needs { bvnative.XSys } {
+    bvnative.Screen.show(s, win)
+    bvnative.Screen.flush(s)
+}
+
+/// Resizes the video window. mpv follows the resulting `ConfigureNotify` and resizes its own
+/// child window itself; a direct call on its child would name a window bvid never made.
+fn video_resize(s: bvnative.Screen, win: u64, w: u32, h: u32) needs { bvnative.XSys } {
+    bvnative.Screen.resize(s, win, w, h)
+    bvnative.Screen.flush(s)
+}
+
+/// Why mpv ended a file, as one word for the log.
+fn end_text(r: bvnative.EndReason) -> str {
+    match r {
+        .Eof => "eof"
+        .Stop => "stop"
+        .Quit => "quit"
+        .Error => "error"
+        .Redirect => "redirect"
+        .Unknown => "unknown"
+    }
+}
+
 /// Starts mpv on `clip`, drawing into `win` (a child window of the Bondly window).
 fn open_player(win: u64, clip: str) -> Option<bvnative.Player> needs { bvnative.MpvSys, std.sys.Stdio } {
     let opts: Vec<(str, str)> = [
@@ -300,16 +332,18 @@ fn run() -> u8 needs { ui.WindowHost, bondnative.BondSys, bvnative.XSys, bvnativ
         .Some(p) => p
         .None => (W_PT.to_u32(), H_PT.to_u32())
     }
-    // mpv's own window goes inside this one. It stays mapped, but is placed a full video height
-    // above the window's top until the player has a picture: X11 clips it away, and mpv maps its
-    // child at once instead of waiting for a parent that appears later.
+    // mpv's own window goes inside this one at full video height, hidden at first. bvid's `hide`
+    // unmaps it, so X11 clips mpv's child away until the player has a real picture and the app's
+    // halfway picture is what shows; `video_show` brings it back. Hiding after mpv has mapped its
+    // own child is safe: the child simply waits inside an unmapped parent.
     let vh0 = video_h(h0, true)
-    let win = bvnative.Screen.child(screen, xid, 0, 0i32 - vh0.to_i32(), w0, vh0)
+    let win = bvnative.Screen.child(screen, xid, 0, 0, w0, vh0)
     if win == 0u64 {
         say("spike: the child window was not made\n")
         bvnative.Screen.close(screen)
         return 4u8
     }
+    video_hide(screen, win)
     say("spike: window=0x$xid child=$win\n")
     let img = sh.upload_image(half_picture().view_of(), HALF_W, HALF_H)
     let player = open_player(win, clip)
@@ -334,6 +368,12 @@ fn run() -> u8 needs { ui.WindowHost, bondnative.BondSys, bvnative.XSys, bvnativ
     let last_h: u32 = 0u32
     let last_bar = false
     let mid = false
+    // True once the video window has been shown over the halfway picture.
+    let shown = false
+    // True once the player reported a playback restart, for the log's ordering.
+    let restarted = false
+    // True once the guard below has logged that the real picture is up.
+    let vid = false
     let f: u64 = 0u64
     let keys: u64 = 0u64
     loop {
@@ -356,8 +396,19 @@ fn run() -> u8 needs { ui.WindowHost, bondnative.BondSys, bvnative.XSys, bvnativ
                         say("player t=$t vo-configured=$vo current-vo=$cur width=$vw height=$vh hwdec=$hd\n")
                     }
                 }
-                .Ended { failed } => {
-                    say("ended t=$t failed=${on_off(failed)}\n")
+                .Restart => {
+                    // bvid maps libmpv's playback-restart event. On this machine it arrives with
+                    // `Loaded`, about 4.5 s before the first frame reaches the screen (the same
+                    // gap video-spike measured at the old pin), so it is the log's marker for
+                    // "playback restarted", not proof of a picture: the video window stays
+                    // hidden over the halfway picture until the guard below sees real frames.
+                    if !restarted {
+                        restarted = true
+                        say("restart t=$t\n")
+                    }
+                }
+                .Ended { reason } => {
+                    say("ended t=$t reason=${end_text(reason)}\n")
                 }
                 .Shutdown => {
                     say("shutdown t=$t\n")
@@ -417,14 +468,7 @@ fn run() -> u8 needs { ui.WindowHost, bondnative.BondSys, bvnative.XSys, bvnativ
                 let (bw, bh) = win_size
                 let vh = video_h(bh, bar)
                 if bw != last_w || vh != last_h {
-                    let _ = bondnative.x11_resize(win, bw, vh)
-                    // Off the top until the player has a picture; X11 clips it away.
-                    let dy: i32 = if st.vo_ready { 0i32 } else { 0i32 - vh.to_i32() }
-                    let _ = bondnative.x11_move(win, 0, dy)
-                    if child != 0u64 {
-                        let _ = bondnative.x11_resize(child, bw, vh)
-                        let _ = bondnative.x11_move(child, 0, 0)
-                    }
+                    video_resize(screen, win, bw, vh)
                     last_w = bw
                     last_h = vh
                     say("${geom_line(t, Shape { w: bw, h: vh, bar: bar, full: st.full })} win-w=$bw win-h=$bh\n")
@@ -432,29 +476,34 @@ fn run() -> u8 needs { ui.WindowHost, bondnative.BondSys, bvnative.XSys, bvnativ
             }
             .None => {}
         }
-        // mpv puts its own window inside the one made here, and replaces it when its output
-        // reconfigures: follow the current child and keep it at the video area's size.
+        // mpv puts its own window inside the one bvid made, and replaces it when its output
+        // reconfigures: follow the current child so the log shows the re-find still works. Its
+        // size follows the window bvid resizes, through the ConfigureNotify mpv handles itself.
         if last_w > 0u32 {
             match bondnative.x11_child(win) {
                 .Some(c) => {
                     if c != child {
                         child = c
-                        let _ = bondnative.x11_resize(child, last_w, last_h)
-                        let _ = bondnative.x11_move(child, 0, 0)
                         say("child t=$t id=$c\n")
                     }
                 }
                 .None => {}
             }
         }
-        // mpv reports `Loaded` long before its first frame reaches the screen: the output
-        // reports configured almost at once, but its clock only moves once frames are consumed.
-        // Until that clock has run a quarter second, the halfway picture covers the area.
-        if st.loaded && !st.vo_ready {
+        // The restart event is the real signal for a picture on the screen; this check stays as
+        // a guard for a player that does not send it. mpv reports `Loaded` long before its first
+        // frame arrives: the output reports configured almost at once, but its clock only moves
+        // once frames are consumed. Until that clock has run a quarter second, the halfway
+        // picture covers the area.
+        if st.loaded && !vid {
             let vo = p.get("vo-configured") ?? "no"
             if vo == "yes" && st.pos_ms >= 250u64 {
+                vid = true
                 st.vo_ready = true
-                let _ = bondnative.x11_move(win, 0, 0)
+                if !shown {
+                    video_show(screen, win)
+                    shown = true
+                }
                 say("video t=$t on=1 pos=${st.pos_ms}\n")
             }
         }
@@ -476,8 +525,9 @@ fn run() -> u8 needs { ui.WindowHost, bondnative.BondSys, bvnative.XSys, bvnativ
     say("end t=$t_end keys=$keys\n")
     // A run that ends must give the player, the lock and the window back, in that order.
     say("closing t=$t_end\n")
-    // Put the video window away before anything else is torn down.
-    let _ = bondnative.x11_hide(win)
+    // Put the video window away before anything else is torn down. Hiding it a second time is
+    // a no-op in X11, so a run that never showed it is fine.
+    video_hide(screen, win)
     // Ask mpv to quit first, so its threads end before the handle is destroyed.
     let _ = try { p.command(["quit"])?; true } catch { bvnative.MpvError { .. } => false, std.Malformed { .. } => false }
     p.close()

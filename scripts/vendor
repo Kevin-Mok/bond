@@ -7,8 +7,9 @@ case "${1:-}" in -h|--help) echo "usage: scripts/vendor   (makes pkg/ if it is m
 cd "$(dirname "$0")/.."
 want=v0.0.22
 # bvid's native player, pinned. BVID_REPO lets a checkout elsewhere be used; the commit is fixed.
-bvid=88dd19de8bbf2667d639fe83a0516b116be6ae99
-bvid_repo=${BVID_REPO:-/home/kevin/coding/vid-backend-blood}
+# `711b45f` is the first copy with `Screen.resize`/`hide`/`show` and `Event.Restart`.
+bvid=711b45f10cbf33be3ffde7254d955a0878563427
+bvid_repo=${BVID_REPO:-/home/kevin/coding/bvid}
 
 apply_patches() {
   shopt -s nullglob

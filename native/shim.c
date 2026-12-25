@@ -109,8 +109,10 @@ int32_t bond_bc7(const uint8_t *rgba, size_t n, uint32_t w, uint32_t h, uint8_t 
     return 0;
 }
 
-/* X11 window control for the video player's child window: mpv's own window hangs inside the
- * window Bondly made for it, and nothing in bvid's Screen can resize, move or hide it yet.
+/* X11 window control for the video player's child window. bvid's `Screen` makes, maps,
+ * resizes, unmaps and closes that window (and it must be left to, since Xlib ends the process
+ * when a request names a stale window); this file only opens the display first, reads a
+ * window's client size and finds mpv's own child window inside the one bvid made.
  * `BOND_X11` is set by the package's Linux link, so a build of this file without it (the bc7
  * fixture generator) needs no X11 symbols. One connection, opened and used only on the UI
  * thread; XInitThreads goes first because the player's connection runs on other threads. */
@@ -127,30 +129,6 @@ static Display *bond_x11_open(void) {
 }
 
 int32_t bond_x11_init(void) { return bond_x11_open() ? 0 : 2; }
-
-int32_t bond_x11_resize(uint64_t win, uint32_t w, uint32_t h) {
-    Display *d = bond_x11_open();
-    if (!d || win == 0u || w == 0u || h == 0u) return 2;
-    XResizeWindow(d, (Window)win, w, h);
-    XSync(d, False);
-    return 0;
-}
-
-int32_t bond_x11_move(uint64_t win, int32_t x, int32_t y) {
-    Display *d = bond_x11_open();
-    if (!d || win == 0u) return 2;
-    XMoveWindow(d, (Window)win, x, y);
-    XSync(d, False);
-    return 0;
-}
-
-int32_t bond_x11_unmap(uint64_t win) {
-    Display *d = bond_x11_open();
-    if (!d || win == 0u) return 2;
-    XUnmapWindow(d, (Window)win);
-    XSync(d, False);
-    return 0;
-}
 
 /* A window's client size in pixels. The X server holds it, so a resize reaches us without a
  * frame-size readback. `out` stays 0 when the window is gone. */
