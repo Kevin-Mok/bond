@@ -5,6 +5,6 @@
 - Done command: `scripts/check FILE MIN`. It prints exactly `PASS FILE N tests`. Never weaken or delete a check to pass it.
 - A worker card edits only its named file and its sibling `_tests.blood`. Port the Rust test names before the code, see RED, then write the least code that passes.
 - Tests write only in `std.r#test.TempDir`. Never open, copy or name the user's real photos, videos or folders, and never read `/home/kevin/coding/fondly/.local`.
-- No remote exists and no card pushes. A card commits only its two files with the plan's subject, then stops.
+- `origin` is `git@github.com:Kevin-Mok/bondly.git`; only the orchestrator pushes. A card commits only its two files with the plan's subject, then stops.
 - `/home/kevin/coding/bondly` is the only editable repository. Never edit `ranger-blood`, `vid-backend-blood` or `fondly`.
 - Design and contract: `plans/bondly.md`. Worker prompt: `prompts/bondly-card.md`.
