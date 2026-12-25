@@ -1,0 +1,213 @@
+namespace bondcore
+
+/// Writes a small file under `root`.
+priv fn naming_file(root: str, name: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_atomic(std.path.join(root, name), Vec.filled(3u64, 0u8))?
+}
+
+/// Makes a folder under `root` and answers its path.
+priv fn naming_dir(root: str, name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path: str = std.path.join(root, name)
+    std.sys.Fs.make_dir_all(path.clone())?
+    path
+}
+
+/// A state on `folder`, listed the way the app lists it when a folder opens.
+priv fn naming_fresh(folder: str) -> State needs { std.sys.Fs } {
+    let s: State = State {
+        dir: folder.clone(),
+        cell: 200.0,
+        visible: (0u64, 0u64),
+        win: (0.0, 0.0),
+        view: PhotoView { zoom: 1.0, pan: (0.0, 0.0), quarter_turns: 0 },
+    }
+    let (folders, files) = list_with(folder, s.sort, s.show_hidden)
+    s.entries = shown_entries(s.show_folders, folders, files)
+    s
+}
+
+/// Whether `path` names a file.
+priv fn naming_is_file(path: str) -> bool needs { std.sys.Fs } {
+    let st: std.sys.Stat = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) ?? return false
+    st.kind is std.sys.FileKind.File
+}
+
+/// Whether `path` names a folder.
+priv fn naming_is_dir(path: str) -> bool needs { std.sys.Fs } {
+    let st: std.sys.Stat = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) ?? return false
+    st.kind is std.sys.FileKind.Dir
+}
+
+/// The position of the entry called `name`; the listing must hold it.
+priv fn naming_index(s: State, name: str) -> u64 fails { std.NotFound } {
+    for i in 0..s.entries.len() {
+        if s.entries[i].name == name {
+            return i
+        }
+    }
+    fail std.NotFound {}
+}
+
+test "creates_a_file_of_any_extension" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("naming-any-file")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        for name in ["a.txt", "b.md", "noext"] {
+            let s: State = naming_fresh(root.clone())
+            ask_name(mut s, .File)
+            s.name_edit = name.clone()
+            confirm_name(mut s)
+            assert s.naming.is_none()
+            let path: str = std.path.join(root.clone(), name.clone())
+            assert naming_is_file(path.clone())
+            assert s.entries[s.selected].path == path
+        }
+    }
+}
+
+test "creates_a_folder" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("naming-folder")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let s: State = naming_fresh(root.clone())
+        ask_name(mut s, .Folder)
+        s.name_edit = "new folder"
+        confirm_name(mut s)
+        assert s.naming.is_none()
+        let path: str = std.path.join(root.clone(), "new folder")
+        assert naming_is_dir(path.clone())
+        assert s.entries[s.selected].path == path
+    }
+}
+
+test "never_replaces_an_existing_file" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("naming-keep")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let path: str = std.path.join(root.clone(), "a.txt")
+        let payload: Vec<u8> = std.bytes.of_str("keep me")
+        std.sys.Fs.write_atomic(path.clone(), payload)?
+        let s: State = naming_fresh(root.clone())
+        ask_name(mut s, .File)
+        s.name_edit = "a.txt"
+        confirm_name(mut s)
+        match s.naming.clone() {
+            .Some(naming) => assert naming.error == .Some("a.txt already exists"),
+            .None => assert false,
+        }
+        let got: str = std.sys.Fs.read_text(path.clone()) ?? ""
+        assert got == "keep me"
+
+        naming_dir(root.clone(), "stuff")?
+        ask_name(mut s, .Folder)
+        s.name_edit = "stuff"
+        confirm_name(mut s)
+        match s.naming.clone() {
+            .Some(naming) => assert naming.error == .Some("stuff already exists"),
+            .None => assert false,
+        }
+    }
+}
+
+test "rejects_bad_names" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("naming-bad")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        for name in ["", ".", "..", "a/b", "sub/b.txt", "a\0b"] {
+            assert check_name(name.clone()).len > 0
+        }
+        assert check_name(std.text.repeat("a", 256u64)).len > 0
+        assert check_name(std.text.repeat("a", 255u64)) == ""
+        for name in ["a.txt", "noext", "a b", ".hidden"] {
+            assert check_name(name.clone()) == ""
+        }
+        for name in ["", "a/b", "a\0b"] {
+            let s: State = naming_fresh(root.clone())
+            ask_name(mut s, .File)
+            s.name_edit = name.clone()
+            confirm_name(mut s)
+            // A rejected name creates nothing and leaves the dialog open.
+            assert !naming_is_file(std.path.join(root.clone(), name.clone()))
+            assert s.naming.is_some()
+        }
+    }
+}
+
+test "new_item_is_selected" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("naming-select")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        naming_file(root.clone(), "a.jpg")?
+        let s: State = naming_fresh(root.clone())
+
+        ask_name(mut s, .File)
+        assert s.naming.is_some()
+        s.name_edit = "b.jpg"
+        confirm_name(mut s)
+        assert s.naming.is_none()
+        assert naming_is_file(std.path.join(root.clone(), "b.jpg"))
+        let at: u64 = naming_index(s, "b.jpg")?
+        assert s.selected == at
+
+        // A dotfile turns on show_hidden, so it is visible.
+        ask_name(mut s, .File)
+        s.name_edit = ".dot.jpg"
+        confirm_name(mut s)
+        assert s.show_hidden
+        assert s.naming.is_none()
+    }
+}
+
+test "created_dotfile_is_shown" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("naming-dotfile")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        naming_file(root.clone(), "a.jpg")?
+        let s: State = naming_fresh(root.clone())
+        ask_name(mut s, .File)
+        s.name_edit = ".dot.jpg"
+        confirm_name(mut s)
+        let at: u64 = naming_index(s, ".dot.jpg")?
+        assert s.selected == at
+    }
+}
+
+test "letters_reach_the_name_field" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("naming-letters")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        naming_file(root.clone(), "a.jpg")?
+        let s: State = naming_fresh(root.clone())
+        s.name_edit = "old name"
+        ask_name(mut s, .File)
+        assert s.name_edit == ""
+
+        let letter: KeyPress = KeyPress {
+            key: Key.Char { text: "n" },
+            ctrl: false,
+            shift: false,
+            alt: false,
+        }
+        // The field gets the letter, so the app is handed no action for it.
+        assert on_key(s, letter).len() == 0
+
+        let escape: KeyPress = KeyPress {
+            key: .Escape,
+            ctrl: false,
+            shift: false,
+            alt: false,
+        }
+        let actions: Vec<Action> = on_key(s, escape)
+        assert actions.len() == 1
+        assert actions[0] == Action.CancelNew
+        cancel_name(mut s)
+        assert s.naming.is_none()
+    }
+}

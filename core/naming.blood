@@ -1,15 +1,167 @@
-/// Creating files and folders, ported from Fondly's `src/naming.rs`. Stub: the `naming` card fills it in.
+/// Creating files and folders, ported from Fondly's `src/naming.rs`. Card `naming`.
 namespace bondcore
 
+/// The longest name a file system here takes, in bytes.
+const MAX_NAME_BYTES: u64 = 255
+
+/// Trims nothing. Rejects "", ".", "..", any '/' or NUL, and names over 255 bytes.
 pub fn check_name(name: str) -> str {
+    if name.is_empty() {
+        return "a name is required"
+    }
+    if name == "." || name == ".." {
+        return "\"$name\" is not a name"
+    }
+    if std.text.contains(name, "/") {
+        return "a name cannot contain '/'"
+    }
+    if std.text.contains(name, "\0") {
+        return "a name cannot contain NUL"
+    }
+    if name.len > MAX_NAME_BYTES {
+        return "a name is at most ${MAX_NAME_BYTES} bytes"
+    }
     ""
 }
 
+/// Creates `name` in `dir`. Never replaces anything.
+priv fn create(dir: str, kind: NewKind, name: str) -> Result<str, str> needs { std.sys.Fs } {
+    let message: str = check_name(name.clone())
+    if message.len > 0 {
+        return .Err(message)
+    }
+    let path: str = std.path.join(dir, name.clone())
+    let failure: Option<std.sys.IoKind> = match kind {
+        .File => make_file(path.clone()),
+        .Folder => make_folder(path.clone()),
+    }
+    match failure {
+        .None => .Ok(path),
+        .Some(kind) => {
+            if kind is std.sys.IoKind.Exists {
+                .Err("$name already exists")
+            } else {
+                .Err("couldn't create $name: ${kind.message()}")
+            }
+        },
+    }
+}
+
+/// Creates the empty file at `path` exclusively, answering why it failed.
+priv fn make_file(path: str) -> Option<std.sys.IoKind> needs { std.sys.Fs } {
+    let failure: Option<std.sys.IoKind> = try {
+        let fd: std.os.Fd = std.sys.Fs.open_os(std.path.OsPath.from_str(path.clone()), std.sys.OpenHow.CreateNew)?
+        std.sys.Fs.close_quiet(move fd)
+        .None
+    } catch {
+        std.sys.IoError { kind, .. } => .Some(kind),
+    }
+    failure
+}
+
+/// Creates the folder at `path`, answering why it failed.
+priv fn make_folder(path: str) -> Option<std.sys.IoKind> needs { std.sys.Fs } {
+    let failure: Option<std.sys.IoKind> = try {
+        std.sys.Fs.create_dir(path.clone())?
+        .None
+    } catch {
+        std.sys.IoError { kind, .. } => .Some(kind),
+    }
+    failure
+}
+
+/// `Action.AskNew`: opens the dialog with an empty name.
 pub fn ask_name(mut s: State, kind: NewKind) {
+    s.name_edit = ""
+    s.naming = .Some(Naming { kind: kind, error: .None })
 }
 
-pub fn confirm_name(mut s: State) {
+/// `Action.ConfirmNew`: creates the item, lists the folder again and selects it.
+pub fn confirm_name(mut s: State) needs { std.sys.Fs } {
+    let kind: NewKind = match s.naming.clone() {
+        .Some(naming) => naming.kind,
+        .None => return,
+    }
+    let name: str = s.name_edit.clone()
+    let path: str = match create(s.dir.clone(), kind, name.clone()) {
+        .Ok(path) => path,
+        .Err(error) => {
+            s.naming = .Some(Naming { kind: kind, error: .Some(error) })
+            return
+        },
+    }
+    s.naming = .None
+    // Keep the new item visible: a dotfile needs hidden files, a folder needs folder tiles.
+    if name.starts_with(".") {
+        s.show_hidden = true
+    }
+    if kind is NewKind.Folder {
+        s.show_folders = true
+    }
+    if naming_relist(mut s, s.sort) {
+        match naming_index_of(s.entries, path.clone()) {
+            .Some(at) => {
+                s.selected = at
+                s.picked = true
+            },
+            .None => {},
+        }
+    }
 }
 
+/// `Action.CancelNew`.
 pub fn cancel_name(mut s: State) {
+    s.naming = .None
+}
+
+/// Lists `s.dir` again, keeping the selection and anchor by path.
+priv fn naming_relist(mut s: State, sort: Sort) -> bool needs { std.sys.Fs } {
+    let dir: str = s.dir.clone()
+    let selected: Option<str> = naming_path_at(s, s.selected)
+    let anchor: Option<str> = naming_path_at(s, s.anchor)
+    let _listed: Vec<std.sys.DirEntry> = try { std.sys.Fs.list(dir.clone())? } catch {
+        std.sys.IoError { .. } => {
+            s.error = .Some("$dir: couldn't be listed")
+            return false
+        },
+    }
+    let (folders, files) = list_with(dir, sort, s.show_hidden)
+    let subdirs: Vec<str> = Vec.new()
+    for i in 0..folders.len() {
+        subdirs.push(folders[i].path.clone())
+    }
+    s.subdirs = subdirs
+    s.entries = shown_entries(s.show_folders, folders, files)
+    let here: u64 = match selected {
+        .Some(path) => naming_index_of(s.entries, path.clone()) ?? s.selected,
+        .None => s.selected,
+    }
+    let last: u64 = std.u64.saturating_sub(s.entries.len(), 1)
+    s.selected = std.num.min<u64>(here, last)
+    match anchor {
+        .Some(path) => match naming_index_of(s.entries, path.clone()) {
+            .Some(index) => s.anchor = index,
+            .None => {},
+        },
+        .None => {},
+    }
+    true
+}
+
+/// The path of entry `index`, when there is one.
+priv fn naming_path_at(s: State, index: u64) -> Option<str> {
+    match s.entries.get_cloned(index) {
+        .Some(entry) => .Some(entry.path),
+        .None => .None,
+    }
+}
+
+/// The position of the entry at `path`.
+priv fn naming_index_of(entries: [Entry], path: str) -> Option<u64> {
+    for i in 0..entries.len() {
+        if entries[i].path == path {
+            return .Some(i)
+        }
+    }
+    .None
 }
