@@ -1,15 +1,204 @@
-/// The drag box, ported from Fondly's `src/marquee.rs`. Stub: the `marquee` card fills it in.
+/// The drag box, ported from Fondly's `src/marquee.rs`. Card `marquee`.
 namespace bondcore
 
-pub fn hits(from: (f32, f32), to: (f32, f32), cols: u64, size: (f32, f32), gap: f32, len: u64) -> Vec<u64> {
-    Vec.new()
+/// The first and last candidate index along an axis, clamped to `count` cells. The caller checks
+/// each candidate against the box, so a gap or a coordinate past the end simply drops out.
+priv fn span(lo: f32, hi: f32, pitch: f32, extent: f32, count: u64) -> (u64, u64) {
+    let first_raw: f32 = std.f32.floor((lo - extent) / pitch)
+    let first: u64 = std.f32.max(first_raw, 0.0).to_u64()
+    let last_raw: f32 = std.f32.floor(hi / pitch)
+    let last: u64 = std.num.min<u64>(
+        std.f32.max(last_raw, 0.0).to_u64(),
+        std.u64.saturating_sub(count, 1),
+    )
+    (std.num.min<u64>(first, last), last)
 }
 
+/// Indices of the tiles the box touches, in order.
+pub fn hits(
+    from: (f32, f32),
+    to: (f32, f32),
+    cols: u64,
+    size: (f32, f32),
+    gap: f32,
+    len: u64,
+) -> Vec<u64> {
+    let out: Vec<u64> = Vec.new()
+    let w: f32 = size.0
+    let h: f32 = size.1
+    if cols == 0 || len == 0 || w <= 0.0 || h <= 0.0 {
+        return out
+    }
+    let pitch_x: f32 = w + gap
+    let pitch_y: f32 = h + gap
+    let x0: f32 = std.f32.min(from.0, to.0)
+    let x1: f32 = std.f32.max(from.0, to.0)
+    let y0: f32 = std.f32.min(from.1, to.1)
+    let y1: f32 = std.f32.max(from.1, to.1)
+    let rows: u64 = std.u64.saturating_add(len, cols - 1) / cols
+    let (first_col, last_col) = span(x0, x1, pitch_x, w, cols)
+    let (first_row, last_row) = span(y0, y1, pitch_y, h, rows)
+    for row in first_row..=last_row {
+        let top: f32 = std.u64.to_f32(row) * pitch_y
+        for col in first_col..=last_col {
+            let left: f32 = std.u64.to_f32(col) * pitch_x
+            // A box edge exactly on a tile edge touches it, as a pointer there does.
+            if left <= x1 && left + w >= x0 && top <= y1 && top + h >= y0 {
+                let i: u64 = row * cols + col
+                if i < len {
+                    out.push(i)
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The entry nearest `at`, by arithmetic: the tile whose column and row contain it.
+priv fn index_at(at: (f32, f32), geo: Geo, len: u64) -> Option<u64> {
+    let w: f32 = geo.size.0
+    let h: f32 = geo.size.1
+    if len == 0 || geo.cols == 0 || w <= 0.0 || h <= 0.0 {
+        return .None
+    }
+    let pitch_x: f32 = w + geo.gap
+    let pitch_y: f32 = h + geo.gap
+    let col: u64 = std.num.min<u64>(
+        std.f32.floor(std.f32.max(at.0, 0.0) / pitch_x).to_u64(),
+        geo.cols - 1,
+    )
+    let row: u64 = std.f32.floor(std.f32.max(at.1, 0.0) / pitch_y).to_u64()
+    .Some(std.num.min<u64>(
+        std.u64.saturating_add(std.u64.saturating_mul(row, geo.cols), col),
+        len - 1,
+    ))
+}
+
+/// Starts a box at `at`. `add` keeps the marks already there.
 pub fn drag_begin(mut s: State, at: (f32, f32), add: bool, geo: Geo) {
+    s.menu = .None
+    s.col_menu = .None
+    s.picked = false
+    let before: Vec<str> = s.marked.clone()
+    let base: Vec<str> = Vec.new()
+    if add {
+        base = s.marked.clone()
+    } else {
+        s.marked.clear()
+    }
+    s.marquee = .Some(Marquee {
+        from: at,
+        to: at,
+        geo: geo,
+        base: base,
+        before: before,
+    })
 }
 
+/// Moves the box's free corner, marks what it touches and selects the entry nearest `at`.
 pub fn drag_to(mut s: State, at: (f32, f32)) {
+    let part: Marquee = match s.marquee.clone() {
+        .Some(m) => m,
+        .None => return,
+    }
+    let geo: Geo = part.geo
+    let hit_indices: Vec<u64> = hits(
+        part.from,
+        at,
+        geo.cols,
+        geo.size,
+        geo.gap,
+        s.entries.len(),
+    )
+    let hit_paths: Set<str> = Set.new()
+    for i in 0..hit_indices.len() {
+        let index: u64 = hit_indices[i]
+        if index >= s.entries.len() {
+            continue
+        }
+        if s.entries[index].kind is Kind.Folder {
+            continue
+        }
+        let _ = hit_paths.insert(s.entries[index].path.clone())
+    }
+    let base: Set<str> = Set.new()
+    for i in 0..part.base.len() {
+        let _ = base.insert(part.base[i].clone())
+    }
+    let marked: Vec<str> = Vec.new()
+    for i in 0..s.entries.len() {
+        if s.entries[i].kind is Kind.Folder {
+            continue
+        }
+        if hit_paths.contains_str(s.entries[i].path) || base.contains_str(s.entries[i].path) {
+            marked.push(s.entries[i].path.clone())
+        }
+    }
+    let last_file: Option<u64> = last_file_hit(hit_indices, s.entries)
+    match last_file {
+        .Some(index) => {
+            s.selected = index
+            s.anchor = index
+        },
+        .None => {}
+    }
+    s.marked = marked
+    s.marquee = .Some(Marquee {
+        from: part.from,
+        to: at,
+        geo: part.geo,
+        base: part.base,
+        before: part.before,
+    })
 }
 
+/// Removes the box. `escaped` restores the marks from before the drag.
 pub fn drag_end(mut s: State, escaped: bool) {
+    let part: Marquee = match s.marquee.clone() {
+        .Some(m) => m,
+        .None => return,
+    }
+    s.marquee = .None
+    if escaped {
+        s.marked = part.before
+        sync_marks(mut s)
+    }
+}
+
+/// The last file the box touched, which becomes the selection.
+priv fn last_file_hit(hit_indices: Vec<u64>, entries: [Entry]) -> Option<u64> {
+    let k: u64 = hit_indices.len()
+    while k > 0 {
+        k = k - 1
+        let index: u64 = hit_indices[k]
+        if index < entries.len() && !(entries[index].kind is Kind.Folder) {
+            return .Some(index)
+        }
+    }
+    .None
+}
+
+/// Drops marks whose entry is gone or that a folder now holds, and clamps the anchor.
+priv fn sync_marks(mut s: State) {
+    let kept: Vec<str> = Vec.new()
+    for i in 0..s.entries.len() {
+        if s.entries[i].kind is Kind.Folder {
+            continue
+        }
+        if contains_path(s.marked, s.entries[i].path) {
+            kept.push(s.entries[i].path.clone())
+        }
+    }
+    s.marked = kept
+    s.anchor = std.num.min<u64>(s.anchor, std.u64.saturating_sub(s.entries.len(), 1))
+}
+
+/// Whether `paths` holds `path`.
+priv fn contains_path(paths: Vec<str>, path: str) -> bool {
+    for i in 0..paths.len() {
+        if paths[i] == path {
+            return true
+        }
+    }
+    false
 }

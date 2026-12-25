@@ -1,0 +1,159 @@
+namespace bondcore
+
+/// An entry named `f<i>.jpg` under `dir`.
+priv fn marquee_entry(dir: str, i: u64, kind: Kind) -> Entry {
+    let name: str = "f${i}.jpg"
+    let path: str = std.path.join(dir, name)
+    Entry {
+        path: path,
+        name: name,
+        kind: kind,
+        mtime: i.to_i64(),
+        taken: i.to_i64(),
+        size: 1u64,
+    }
+}
+
+/// A state whose entries are the listed kinds, as Fondly's marquee tests build one.
+priv fn marquee_state(dir: str, kinds: [Kind]) -> State {
+    let entries: Vec<Entry> = Vec.new()
+    for i in 0..kinds.len() {
+        entries.push(marquee_entry(dir, i, kinds[i]))
+    }
+    State {
+        dir: dir.clone(),
+        entries: entries,
+        cell: 100.0,
+        visible: (0, 0),
+        win: (0.0, 0.0),
+        view: PhotoView { zoom: 1.0, pan: (0.0, 0.0), quarter_turns: 0 },
+    }
+}
+
+/// The marked files' names, in entry order.
+priv fn marquee_names(s: State) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for i in 0..s.marked.len() {
+        out.push(std.path.file_name(s.marked[i].clone()) ?? "")
+    }
+    out
+}
+
+/// A grid geometry of 100 pt tiles with a 10 pt gap.
+priv fn marquee_geo(cols: u64) -> Geo {
+    Geo { cols: cols, size: (100.0, 100.0), gap: 10.0, rows: false }
+}
+
+/// `count` image entries.
+priv fn marquee_files(count: u64) -> Vec<Kind> {
+    Vec.filled(count, Kind.Image)
+}
+
+test "hits_cases" {
+    // One tile, a box wholly inside it.
+    assert hits((0.0, 0.0), (10.0, 10.0), 1, (10.0, 10.0), 10.0, 1) == [0u64]
+    // A box only in the gap between two tiles touches neither.
+    assert hits((11.0, 0.0), (19.0, 10.0), 2, (10.0, 10.0), 10.0, 2).len() == 0
+    // Reversed corners are the same box.
+    assert hits((25.0, 25.0), (5.0, 5.0), 2, (10.0, 10.0), 10.0, 4) == [0u64, 1, 2, 3]
+    // The last short row stops at the number of entries.
+    assert hits((0.0, 15.0), (40.0, 25.0), 3, (10.0, 10.0), 10.0, 5) == [3u64, 4]
+    // A box past the end still stops at the last entry.
+    assert hits((0.0, 0.0), (1000.0, 1000.0), 3, (10.0, 10.0), 10.0, 5)
+        == [0u64, 1, 2, 3, 4]
+}
+
+test "dragging_marks_every_file_in_the_box" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("drag-box")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let s: State = marquee_state(root, marquee_files(6))
+        drag_begin(mut s, (5.0, 5.0), false, marquee_geo(3))
+        drag_to(mut s, (215.0, 215.0))
+        assert marquee_names(s) == ["f0.jpg", "f1.jpg", "f3.jpg", "f4.jpg"]
+        assert s.selected == 4
+    }
+}
+
+test "ctrl_drag_adds_to_the_marks" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("drag-add")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let s: State = marquee_state(root, marquee_files(3))
+        s.marked.push(s.entries[0].path.clone())
+        drag_begin(mut s, (115.0, 5.0), true, marquee_geo(3))
+        drag_to(mut s, (235.0, 25.0))
+        assert marquee_names(s) == ["f0.jpg", "f1.jpg", "f2.jpg"]
+        assert s.selected == 2
+    }
+}
+
+test "escape_restores_the_old_marks" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("drag-escape")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let s: State = marquee_state(root, marquee_files(3))
+        s.marked.push(s.entries[0].path.clone())
+        drag_begin(mut s, (115.0, 5.0), false, marquee_geo(3))
+        drag_to(mut s, (235.0, 25.0))
+        assert marquee_names(s) == ["f1.jpg", "f2.jpg"]
+        drag_end(mut s, true)
+        assert marquee_names(s) == ["f0.jpg"]
+        assert s.marquee.is_none()
+    }
+}
+
+test "folders_are_not_marked_by_a_drag" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("drag-folder")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let kinds: Vec<Kind> = Vec.new()
+        kinds.push(Kind.Folder)
+        kinds.push(Kind.Image)
+        kinds.push(Kind.Image)
+        let s: State = marquee_state(root, kinds)
+        drag_begin(mut s, (5.0, 5.0), false, marquee_geo(2))
+        drag_to(mut s, (215.0, 25.0))
+        assert marquee_names(s) == ["f1.jpg"]
+        assert s.entries[s.selected].kind is Kind.Image
+    }
+}
+
+test "a_press_without_travel_marks_the_tile_under_it" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("drag-press")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let s: State = marquee_state(root, marquee_files(3))
+        s.menu = .Some(Menu { at: 0, x: 1.0, y: 2.0 })
+        s.col_menu = .Some((3.0, 4.0))
+        s.picked = true
+        drag_begin(mut s, (115.0, 5.0), false, marquee_geo(3))
+        assert s.menu.is_none()
+        assert s.col_menu.is_none()
+        assert !s.picked
+        drag_to(mut s, (115.0, 5.0))
+        assert marquee_names(s) == ["f1.jpg"]
+        assert s.selected == 1
+    }
+}
+
+test "drag_end_without_escape_keeps_the_drag_marks" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("drag-keep")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let s: State = marquee_state(root, marquee_files(3))
+        s.marked.push(s.entries[0].path.clone())
+        drag_begin(mut s, (115.0, 5.0), false, marquee_geo(3))
+        drag_to(mut s, (235.0, 25.0))
+        assert marquee_names(s) == ["f1.jpg", "f2.jpg"]
+        drag_end(mut s, false)
+        assert marquee_names(s) == ["f1.jpg", "f2.jpg"]
+        assert s.marquee.is_none()
+    }
+}
