@@ -1,0 +1,240 @@
+namespace bondcore
+
+/// An entry with just a name and a kind, for `pick_shows`.
+priv fn pa_entry(name: str, kind: Kind) -> Entry {
+    Entry {
+        path: name.clone(),
+        name: name.clone(),
+        kind: kind,
+        mtime: 0,
+        taken: 0,
+        size: 0,
+        created: .None,
+    }
+}
+
+/// The globs as an owned list, since a `Pick` keeps them.
+priv fn pa_names(items: [str]) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for item in items {
+        out.push(item.clone())
+    }
+    out
+}
+
+priv fn pa_filter(label: str, globs: [str]) -> Filter {
+    Filter { label: label.clone(), globs: pa_names(globs) }
+}
+
+/// A `filters` list with just `label` and its globs.
+priv fn pa_one_filter(label: str, globs: [str]) -> Vec<Filter> {
+    let out: Vec<Filter> = Vec.new()
+    out.push(pa_filter(label, globs))
+    out
+}
+
+/// A picker for `mode`, as the tests that never write reuse it.
+priv fn pa_pick(mode: PickMode, filter: Option<u64>, move filters: Vec<Filter>) -> Pick {
+    Pick {
+        mode: mode,
+        multiple: false,
+        out: "/tmp/bondly-pick/answer",
+        name: "",
+        title: "",
+        accept: "",
+        filters: filters,
+        filter: filter,
+        overwrite: .None,
+    }
+}
+
+priv fn pa_mode_text(mode: PickMode) -> str {
+    match mode {
+        .Open => "open",
+        .Save => "save",
+        .Dir => "dir",
+    }
+}
+
+priv fn pa_default_title(mode: PickMode) -> str {
+    match mode {
+        .Open => "Open",
+        .Save => "Save",
+        .Dir => "Choose a folder",
+    }
+}
+
+priv fn pa_default_accept(mode: PickMode) -> str {
+    match mode {
+        .Open => "Open",
+        .Save => "Save",
+        .Dir => "Select",
+    }
+}
+
+/// The message a refused argument list gives.
+priv fn pa_error(args: [str]) -> str {
+    let r: Result<Pick, PickError> = try parse_pick(args)
+    let e: PickError = r.err() ?? PickError { text: "" }
+    e.text
+}
+
+/// Whether an argument list parses.
+priv fn pa_ok(args: [str]) -> bool {
+    let r: Result<Pick, PickError> = try parse_pick(args)
+    r.is_ok()
+}
+
+test "parses_a_full_command" {
+    let got: Pick = parse_pick([
+        "save",
+        "--out",
+        "/tmp/answer",
+        "--multiple",
+        "--dir",
+        "/tmp/photos",
+        "--name",
+        "note.txt",
+        "--title",
+        "Save note",
+        "--accept",
+        "Write",
+        "--filter",
+        "Images\t*.jpg;*.png",
+        "--filter",
+        "Text\t*.txt;*.md",
+        "--filter-index",
+        "1",
+    ])?
+    assert got.mode == PickMode.Save
+    assert got.multiple
+    assert got.out == "/tmp/answer"
+    assert got.dir == .Some("/tmp/photos")
+    assert got.name == "note.txt"
+    assert got.title == "Save note"
+    assert got.accept == "Write"
+    assert got.filters.len() == 2
+    assert got.filters[0] == pa_filter("Images", ["*.jpg", "*.png"])
+    assert got.filters[1] == pa_filter("Text", ["*.txt", "*.md"])
+    assert got.filter == .Some(1u64)
+    assert got.overwrite.is_none()
+}
+
+test "defaults_follow_the_mode" {
+    for mode in [PickMode.Open, PickMode.Save, PickMode.Dir] {
+        let title: str = pa_default_title(mode)
+        let accept: str = pa_default_accept(mode)
+        let got: Pick = parse_pick([pa_mode_text(mode), "--out", "/tmp/answer"])?
+        assert got.mode == mode
+        assert got.title == title
+        assert got.accept == accept
+        assert !got.multiple
+        assert got.dir.is_none()
+        assert got.name == ""
+        assert got.filters.is_empty()
+        assert got.filter.is_none()
+
+        got = parse_pick([
+            pa_mode_text(mode),
+            "--out",
+            "/tmp/answer",
+            "--filter",
+            "All\t*",
+        ])?
+        assert got.filter == .Some(0u64)
+    }
+}
+
+test "out_is_required" {
+    let one: str = pa_error(["open"])
+    assert one.contains("--out")
+    let two: str = pa_error(["open", "--multiple"])
+    assert two.contains("--out")
+    let three: str = pa_error(["open", "--out"])
+    assert three.contains("--out")
+}
+
+test "bad_arguments_are_errors" {
+    assert !pa_ok(["move", "--out", "/tmp/answer"])
+    assert !pa_ok(["open", "--out", "/tmp/answer", "--bogus"])
+    assert !pa_ok(["open", "--out", "/tmp/answer", "extra"])
+    assert !pa_ok(["open", "--out", "/tmp/answer", "--filter", "no tab"])
+    assert !pa_ok(["open", "--out", "/tmp/answer", "--filter-index", "many"])
+    let bad_index: str = pa_error([
+        "open",
+        "--out",
+        "/tmp/answer",
+        "--filter",
+        "All\t*",
+        "--filter-index",
+        "2",
+    ])
+    assert bad_index.contains("--filter-index")
+}
+
+test "glob_cases" {
+    assert glob_match("*.zip", "A.ZIP")
+    assert glob_match("*.[Zz][Ii][Pp]", "a.zip")
+    assert glob_match("*", "Makefile")
+    assert glob_match("*.JPEG", "holiday.jpeg")
+    assert glob_match("photo-?.jpg", "photo-1.jpg")
+    assert glob_match("[abc].txt", "b.txt")
+    assert !glob_match("*.zip", "a.txt")
+    assert !glob_match("*.zip", "a.zip.txt")
+    assert !glob_match("photo-?.jpg", "photo-10.jpg")
+    assert !glob_match("[abc].txt", "d.txt")
+    assert !glob_match("*.zip", "zip")
+}
+
+test "folders_always_show" {
+    let dir: Pick = pa_pick(PickMode.Dir, .None, move Vec.new())
+    assert pick_shows(dir, pa_entry("folder", Kind.Folder))
+    assert !pick_shows(dir, pa_entry("a.zip", Kind.Other))
+    assert !pick_shows(dir, pa_entry("a.jpg", Kind.Image))
+
+    let open: Pick = pa_pick(PickMode.Open, .Some(0u64), move pa_one_filter("Zip", ["*.zip"]))
+    assert pick_shows(open, pa_entry("folder", Kind.Folder))
+    assert pick_shows(open, pa_entry("a.zip", Kind.Other))
+    assert !pick_shows(open, pa_entry("a.txt", Kind.Other))
+
+    let unfiltered: Pick = pa_pick(PickMode.Open, .None, move Vec.new())
+    assert pick_shows(unfiltered, pa_entry("a.txt", Kind.Other))
+
+    dir.filters = pa_one_filter("Zip", ["*.zip"])
+    assert pick_shows(dir, pa_entry("folder", Kind.Folder))
+}
+
+test "result_file_format" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("pick-result")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let out: str = std.path.join(root.clone(), "answer")
+        let pick: Pick = pa_pick(PickMode.Open, .Some(2u64), move Vec.new())
+        pick.out = out.clone()
+        let newline: str = std.path.join(root.clone(), "line\nbreak.txt")
+        let raw: str = std.path.join(root.clone(), "bad-é.txt")
+        let paths: Vec<str> = Vec.new()
+        paths.push(newline.clone())
+        paths.push(raw.clone())
+
+        write_pick(pick, paths)
+        let want: std.bytes.Bytes = std.bytes.Bytes.new()
+        want.push_u64(2u64)
+        want.push_byte(10u8)
+        want.push_str(newline)
+        want.push_byte(0u8)
+        want.push_str(raw)
+        want.push_byte(0u8)
+        let got: Vec<u8> = std.sys.Fs.read(out.clone())?
+        assert std.bytes.eq(got, std.bytes.Bytes.into_vec(move want))
+        let leftover: bool = std.sys.Fs.exists(std.path.join(root.clone(), "answer.tmp")) ?? true
+        assert !leftover
+
+        pick.filter = .None
+        let none: Vec<str> = Vec.new()
+        write_pick(pick, none)
+        let empty: Vec<u8> = std.sys.Fs.read(out)?
+        assert std.bytes.eq(empty, std.bytes.of_str("-\n"))
+    }
+}

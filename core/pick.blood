@@ -1,20 +1,266 @@
-/// File picker options, ported from Fondly's `src/pick.rs`. Stub: the `pick-args` card fills it in.
+/// File picker options, ported from Fondly's `src/pick.rs`.
 namespace bondcore
 
-/// Why the picker arguments were refused. The `pick-args` card fills it in.
-pub struct PickError {}
+/// Why the picker arguments were refused.
+@derive(Eq, Show)
+pub struct PickError { text: str }
 
+/// Reads the arguments after `--pick`: the mode, then the flags.
 pub fn parse_pick(args: [str]) -> Pick fails { PickError } {
-    Pick { mode: .Open, out: "" }
+    let mode: Option<PickMode> = .None
+    let multiple: bool = false
+    let out: Option<str> = .None
+    let dir: Option<str> = .None
+    let name: str = ""
+    let title: Option<str> = .None
+    let accept: Option<str> = .None
+    let filters: Vec<Filter> = Vec.new()
+    let filter_index: Option<u64> = .None
+
+    let i: u64 = 0
+    while i < args.len() {
+        let flag: str = args[i].clone()
+        if flag == "--out" {
+            out = .Some(value_at(args, i + 1u64, "--out")?)
+            i = i + 1u64
+        } else if flag == "--dir" {
+            dir = .Some(value_at(args, i + 1u64, "--dir")?)
+            i = i + 1u64
+        } else if flag == "--multiple" {
+            multiple = true
+        } else if flag == "--name" {
+            name = value_at(args, i + 1u64, "--name")?
+            i = i + 1u64
+        } else if flag == "--title" {
+            title = .Some(value_at(args, i + 1u64, "--title")?)
+            i = i + 1u64
+        } else if flag == "--accept" {
+            accept = .Some(value_at(args, i + 1u64, "--accept")?)
+            i = i + 1u64
+        } else if flag == "--filter" {
+            let raw: str = value_at(args, i + 1u64, "--filter")?
+            filters.push(parse_filter(raw)?)
+            i = i + 1u64
+        } else if flag == "--filter-index" {
+            let text: str = value_at(args, i + 1u64, "--filter-index")?
+            let number: u64 = std.num.parse_u64(text)
+                ?? fail PickError { text: "--filter-index `$text` is not a number" }
+            filter_index = .Some(number)
+            i = i + 1u64
+        } else if flag == "--mode" {
+            let raw: str = value_at(args, i + 1u64, "--mode")?
+            mode = .Some(parse_mode(raw)?)
+            i = i + 1u64
+        } else if flag.starts_with("-") {
+            fail PickError { text: "unknown flag `$flag`" }
+        } else if mode.is_none() {
+            mode = .Some(parse_mode(flag.clone())?)
+        } else {
+            fail PickError { text: "unexpected argument `$flag`" }
+        }
+        i = i + 1u64
+    }
+
+    let chosen: PickMode = mode ?? fail PickError { text: "expected open, save or dir" }
+    let target: str = out ?? fail PickError { text: "--out is required" }
+    let default_title: str = if chosen is .Open {
+        "Open"
+    } else if chosen is .Save {
+        "Save"
+    } else {
+        "Choose a folder"
+    }
+    let default_accept: str = if chosen is .Dir { "Select" } else { default_title.clone() }
+    let chosen_title: str = title ?? default_title
+    let chosen_accept: str = accept ?? default_accept
+
+    let chosen_filter: Option<u64> = .None
+    match filter_index {
+        .Some(index) => {
+            if index >= filters.len() {
+                fail PickError {
+                    text: "--filter-index $index is out of range, there are ${filters.len()} filters",
+                }
+            }
+            chosen_filter = .Some(index)
+        }
+        .None => {
+            if !filters.is_empty() {
+                chosen_filter = .Some(0u64)
+            }
+        }
+    }
+
+    Pick {
+        mode: chosen,
+        multiple: multiple,
+        out: target,
+        dir: dir,
+        name: name,
+        title: chosen_title,
+        accept: chosen_accept,
+        filters: filters,
+        filter: chosen_filter,
+        overwrite: .None,
+    }
 }
 
+/// The value of the flag at `at`.
+priv fn value_at(args: [str], at: u64, flag: str) -> str fails { PickError } {
+    if at >= args.len() {
+        fail PickError { text: "$flag needs a value" }
+    }
+    args[at].clone()
+}
+
+priv fn parse_mode(value: str) -> PickMode fails { PickError } {
+    if value == "open" {
+        return .Open
+    }
+    if value == "save" {
+        return .Save
+    }
+    if value == "dir" {
+        return .Dir
+    }
+    fail PickError { text: "`$value` is not open, save or dir" }
+}
+
+/// `LABEL<TAB>GLOB;GLOB`, as the portal passes it.
+priv fn parse_filter(raw: str) -> Filter fails { PickError } {
+    let at: u64 = raw.find("\t") ?? fail PickError { text: "--filter `$raw` needs a label and a tab" }
+    let rest: str = raw[at + 1u64..].clone()
+    let globs: Vec<str> = Vec.new()
+    for part in rest.split(";") {
+        if !part.is_empty() {
+            globs.push(part.clone())
+        }
+    }
+    Filter { label: raw[0..at].clone(), globs: globs }
+}
+
+/// Ignores case. Knows `*`, `?` and `[set]`.
 pub fn glob_match(glob: str, name: str) -> bool {
+    let g: Vec<u32> = lower_chars(glob)
+    let n: Vec<u32> = lower_chars(name)
+    matches_at(g, 0u64, n, 0u64)
+}
+
+priv fn lower_chars(s: str) -> Vec<u32> {
+    let out: Vec<u32> = Vec.new()
+    for c: u32 in s.chars() {
+        if c < 128u32 {
+            out.push(std.text.ascii_lower(c.to_u8()).to_u32())
+        } else {
+            out.push(c)
+        }
+    }
+    out
+}
+
+/// The glob from `at` against the name from `pos`, one scalar a step.
+priv fn matches_at(glob: [u32], at: u64, name: [u32], pos: u64) -> bool {
+    if at == glob.len() {
+        return pos == name.len()
+    }
+    let c: u32 = glob[at]
+    if c == 42u32 {
+        // '*' swallows every run of stars, then tries every length of name.
+        let rest: u64 = at + 1u64
+        while rest < glob.len() && glob[rest] == 42u32 {
+            rest = rest + 1u64
+        }
+        for skip in 0u64..=(name.len() - pos) {
+            if matches_at(glob, rest, name, pos + skip) {
+                return true
+            }
+        }
+        return false
+    }
+    if c == 63u32 {
+        return pos < name.len() && matches_at(glob, at + 1u64, name, pos + 1u64)
+    }
+    if c == 91u32 {
+        let close: u64 = glob.len()
+        let found: bool = false
+        let k: u64 = at + 1u64
+        while k < glob.len() {
+            if glob[k] == 93u32 {
+                close = k
+                found = true
+                break
+            }
+            k = k + 1u64
+        }
+        if !found {
+            // An unclosed `[` stands for itself.
+            return pos < name.len()
+                && name[pos] == 91u32
+                && matches_at(glob, at + 1u64, name, pos + 1u64)
+        }
+        let start: u64 = at + 1u64
+        let negated: bool = start < close && (glob[start] == 33u32 || glob[start] == 94u32)
+        let from: u64 = if negated { start + 1u64 } else { start }
+        if pos >= name.len() {
+            return false
+        }
+        return in_set(glob, from, close, name[pos]) != negated
+            && matches_at(glob, close + 1u64, name, pos + 1u64)
+    }
+    pos < name.len() && name[pos] == c && matches_at(glob, at + 1u64, name, pos + 1u64)
+}
+
+/// A `[set]` body: characters and `A-Z` ranges.
+priv fn in_set(set: [u32], from: u64, to: u64, c: u32) -> bool {
+    let i: u64 = from
+    while i < to {
+        if i + 2u64 < to && set[i + 1u64] == 45u32 {
+            if set[i] <= c && c <= set[i + 2u64] {
+                return true
+            }
+            i = i + 3u64
+        } else {
+            if set[i] == c {
+                return true
+            }
+            i = i + 1u64
+        }
+    }
     false
 }
 
+/// Whether the picker lists `entry`.
 pub fn pick_shows(p: Pick, e: Entry) -> bool {
+    if e.kind is .Folder {
+        return true
+    }
+    if p.mode is .Dir {
+        return false
+    }
+    let .Some(index) = p.filter else { return true }
+    let filter: Filter = p.filters.get(index) ?? return true
+    if filter.globs.is_empty() {
+        return true
+    }
+    for glob in filter.globs {
+        if glob_match(glob, e.name) {
+            return true
+        }
+    }
     false
 }
 
-pub fn write_pick(p: Pick, paths: [str]) {
+/// Writes the answer to `pick.out`, through a temporary file beside it.
+pub fn write_pick(p: Pick, paths: [str]) needs { std.sys.Fs } {
+    let bytes: std.bytes.Bytes = std.bytes.Bytes.new()
+    match p.filter {
+        .Some(index) => bytes.push_u64(index),
+        .None => bytes.push_byte(45u8),
+    }
+    bytes.push_byte(10u8)
+    for path in paths {
+        bytes.push_str(path)
+        bytes.push_byte(0u8)
+    }
+    std.sys.Fs.write_atomic(p.out.clone(), bytes.view_of()) ?? ()
 }
