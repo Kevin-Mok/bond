@@ -8,9 +8,12 @@ Package {
         linux: Link {
             c_sources: ["shim.c", "third_party/bc7enc16/bc7enc16.c"]
             include_dirs: ["third_party/bc7enc16"]
-            // The video's X11 calls in shim.c. A build without this define (scripts/spike-bc7's
-            // fixture generator) compiles them out.
-            c_flags: ["-DBOND_X11=1"]
+            // -DBOND_X11 compiles the video's X11 calls in shim.c; a build without it
+            // (scripts/spike-bc7's fixture generator) drops them. -O2 is required, not a speed
+            // tweak: bc7enc16_compress_block_params_init is a C99 `inline` with no external
+            // definition, so only an optimising compiler inlines it and the unoptimised link
+            // drops bond_bc7.
+            c_flags: ["-DBOND_X11=1", "-O2"]
             libs: ["turbojpeg", "heif", "m", "X11"]
         }
     }

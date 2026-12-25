@@ -1,0 +1,244 @@
+namespace bondnative
+
+/// A one-frame `testsrc` JPEG of `w` by `h` in `dir`, or `.None` when `ffmpeg` is missing or
+/// fails. Tests never name a real photo: every picture here is generated into a `TempDir`.
+priv fn make_test_jpeg(dir: str, w: u32, h: u32) -> Option<str> needs { std.sys.Process } {
+    let path: str = std.path.join(dir, "shim-${w}x${h}.jpg")
+    let cmd: std.sys.Command = std.sys.command("ffmpeg")
+    std.sys.arg(mut cmd, "-y")
+    std.sys.arg(mut cmd, "-v")
+    std.sys.arg(mut cmd, "error")
+    std.sys.arg(mut cmd, "-f")
+    std.sys.arg(mut cmd, "lavfi")
+    std.sys.arg(mut cmd, "-i")
+    std.sys.arg(mut cmd, "testsrc=size=${w}x${h}")
+    std.sys.arg(mut cmd, "-frames:v")
+    std.sys.arg(mut cmd, "1")
+    std.sys.arg(mut cmd, "-q:v")
+    std.sys.arg(mut cmd, "2")
+    std.sys.arg(mut cmd, path)
+    let _made: std.sys.Output = try { std.sys.Process.run(cmd)? } catch {
+        std.sys.IoError { .. } => return .None,
+        std.sys.Nonzero { .. } => return .None,
+    }
+    .Some(path)
+}
+
+/// One attempt at a HEIF-family picture in `ext`'s container, or `.None` when ffmpeg refuses
+/// that container. The AV1 encoder writes the payload either way; only the muxer differs.
+priv fn make_test_heif_ext(dir: str, w: u32, h: u32, ext: str) -> Option<str> needs { std.sys.Process } {
+    let path: str = std.path.join(dir, "shim-${w}x${h}.${ext}")
+    let cmd: std.sys.Command = std.sys.command("ffmpeg")
+    std.sys.arg(mut cmd, "-y")
+    std.sys.arg(mut cmd, "-v")
+    std.sys.arg(mut cmd, "error")
+    std.sys.arg(mut cmd, "-f")
+    std.sys.arg(mut cmd, "lavfi")
+    std.sys.arg(mut cmd, "-i")
+    std.sys.arg(mut cmd, "testsrc=size=${w}x${h}")
+    std.sys.arg(mut cmd, "-frames:v")
+    std.sys.arg(mut cmd, "1")
+    std.sys.arg(mut cmd, "-c:v")
+    std.sys.arg(mut cmd, "libaom-av1")
+    std.sys.arg(mut cmd, path)
+    let _made: std.sys.Output = try { std.sys.Process.run(cmd)? } catch {
+        std.sys.IoError { .. } => return .None,
+        std.sys.Nonzero { .. } => return .None,
+    }
+    .Some(path)
+}
+
+/// A HEIF-family picture of `w` by `h`. This machine's ffmpeg has no `.heif` muxer, so the
+/// `.avif` container (the same ISO-BMFF family, and read by the same libheif) is the fallback.
+/// `.None` when neither container can be written, which fails the test loudly.
+priv fn make_test_heif(dir: str, w: u32, h: u32) -> Option<str> needs { std.sys.Process } {
+    let heif: Option<str> = make_test_heif_ext(dir, w, h, "heif")
+    if heif.is_some() {
+        return heif
+    }
+    make_test_heif_ext(dir, w, h, "avif")
+}
+
+/// Whether `ffmpeg` runs here. A test that cannot make its picture fails on this line instead of
+/// skipping, because a skipped test proves nothing about the shim.
+priv fn shim_have_ffmpeg() -> bool needs { std.sys.Process } {
+    let cmd: std.sys.Command = std.sys.command("ffmpeg")
+    std.sys.arg(mut cmd, "-version")
+    let ok: bool = try { let _v: std.sys.Output = std.sys.Process.run(cmd)?; true } catch {
+        std.sys.IoError { .. } => false,
+        std.sys.Nonzero { .. } => false,
+    }
+    ok
+}
+
+/// The number of bytes that are not zero, so one assert proves a decode wrote real pixels.
+priv fn lit_bytes(v: [u8]) -> u64 {
+    let lit: u64 = 0u64
+    for i in 0..v.len() {
+        if v[i] != 0u8 {
+            lit = lit + 1u64
+        }
+    }
+    lit
+}
+
+test "jpeg_info_reads_the_size" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, bondnative.BondSys } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("shim-jpeg-info")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        assert shim_have_ffmpeg()
+        let jpeg: Option<str> = make_test_jpeg(root, 320u32, 240u32)
+        assert jpeg.is_some()
+        let src: str = jpeg ?? ""
+        let bytes: Vec<u8> = std.sys.Fs.read(src)?
+        let size: Option<(u32, u32)> = jpeg_info(bytes.view_of())
+        assert size.is_some()
+        assert (size ?? (0u32, 0u32)) == (320u32, 240u32)
+    }
+}
+
+test "jpeg_rgba_is_a_full_picture" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, bondnative.BondSys } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("shim-jpeg-rgba")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        assert shim_have_ffmpeg()
+        let jpeg: Option<str> = make_test_jpeg(root, 320u32, 240u32)
+        assert jpeg.is_some()
+        let src: str = jpeg ?? ""
+        let bytes: Vec<u8> = std.sys.Fs.read(src)?
+        let size: Option<(u32, u32)> = jpeg_info(bytes.view_of())
+        assert size.is_some()
+        let (w, h): (u32, u32) = size ?? (0u32, 0u32)
+        let buf: Vec<u8> = Vec.filled(w.to_u64() * h.to_u64() * 4u64, 0u8)
+        assert jpeg_rgba(bytes.view_of(), 1u32, mut buf)
+        assert lit_bytes(buf.view_of()) > 0u64
+    }
+}
+
+test "jpeg_rgba_reads_an_eighth" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, bondnative.BondSys } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("shim-jpeg-eighth")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        assert shim_have_ffmpeg()
+        let jpeg: Option<str> = make_test_jpeg(root, 320u32, 240u32)
+        assert jpeg.is_some()
+        let src: str = jpeg ?? ""
+        let bytes: Vec<u8> = std.sys.Fs.read(src)?
+        let size: Option<(u32, u32)> = jpeg_info(bytes.view_of())
+        assert size.is_some()
+        let (w, h): (u32, u32) = size ?? (0u32, 0u32)
+        // The shim's scaled size is TurboJPEG's own ceiling of edge/eighths.
+        let ew: u64 = (w.to_u64() + 7u64) / 8u64
+        let eh: u64 = (h.to_u64() + 7u64) / 8u64
+        let eighth: Vec<u8> = Vec.filled(ew * eh * 4u64, 0u8)
+        assert jpeg_rgba(bytes.view_of(), 8u32, mut eighth)
+        // A byte short is refused, which proves the decode really targets the eighth size.
+        let short: Vec<u8> = Vec.filled(eighth.len() - 1u64, 0u8)
+        assert !jpeg_rgba(bytes.view_of(), 8u32, mut short)
+    }
+}
+
+test "halve_keeps_the_shape" {
+    provide { bondnative.BondSys } {
+    // A 4x4 picture whose four 2x2 blocks each hold one value: every output pixel is that mean.
+    let src: Vec<u8> = Vec.with_capacity(64u64)
+    for y in 0..4u64 {
+        for x in 0..4u64 {
+            let v: u8 = if x < 2u64 {
+                if y < 2u64 { 0u8 } else { 100u8 }
+            } else {
+                if y < 2u64 { 200u8 } else { 250u8 }
+            }
+            src.push(v)
+            src.push(v)
+            src.push(v)
+            src.push(255u8)
+        }
+    }
+    let out: Vec<u8> = Vec.filled(16u64, 0u8)
+    assert halve(src.view_of(), 4u32, 4u32, mut out)
+    assert out[0u64] == 0u8 && out[3u64] == 255u8
+    assert out[4u64] == 200u8 && out[7u64] == 255u8
+    assert out[8u64] == 100u8 && out[11u64] == 255u8
+    assert out[12u64] == 250u8 && out[15u64] == 255u8
+    // A 5x3 picture halves to 2x1: the odd right column and last row are not averaged in.
+    let thin: Vec<u8> = Vec.with_capacity(60u64)
+    for y in 0..3u64 {
+        for x in 0..5u64 {
+            let v: u8 = if x == 4u64 || y == 2u64 {
+                250u8
+            } else {
+                if x < 2u64 { 0u8 } else { 100u8 }
+            }
+            thin.push(v)
+            thin.push(v)
+            thin.push(v)
+            thin.push(255u8)
+        }
+    }
+    let two: Vec<u8> = Vec.filled(8u64, 0u8)
+    assert halve(thin.view_of(), 5u32, 3u32, mut two)
+    assert two[0u64] == 0u8 && two[3u64] == 255u8
+    assert two[4u64] == 100u8 && two[7u64] == 255u8
+    }
+}
+
+test "halve_refuses_a_small_buffer" {
+    provide { bondnative.BondSys } {
+        let src: Vec<u8> = Vec.filled(64u64, 7u8)
+        let out: Vec<u8> = Vec.filled(15u64, 0u8)
+        assert !halve(src.view_of(), 4u32, 4u32, mut out)
+    }
+}
+
+test "a_non_jpeg_is_not_a_picture" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, bondnative.BondSys } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("shim-not-jpeg")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let src: str = std.path.join(root, "notes.txt")
+        std.sys.write_text(src, "not a picture\n")?
+        let bytes: Vec<u8> = std.sys.Fs.read(src)?
+        assert jpeg_info(bytes.view_of()).is_none()
+        let out: Vec<u8> = Vec.filled(16u64, 0u8)
+        assert !jpeg_rgba(bytes.view_of(), 1u32, mut out)
+    }
+}
+
+test "heif_info_reads_the_size" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, bondnative.BondSys } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("shim-heif-info")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        assert shim_have_ffmpeg()
+        let heif: Option<str> = make_test_heif(root, 320u32, 240u32)
+        assert heif.is_some()
+        let src: str = heif ?? ""
+        let bytes: Vec<u8> = std.sys.Fs.read(src)?
+        let size: Option<(u32, u32)> = heif_info(bytes.view_of(), 0u32)
+        assert size.is_some()
+        assert (size ?? (0u32, 0u32)) == (320u32, 240u32)
+    }
+}
+
+test "heif_rgba_is_a_full_picture" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, bondnative.BondSys } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("shim-heif-rgba")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        assert shim_have_ffmpeg()
+        let heif: Option<str> = make_test_heif(root, 320u32, 240u32)
+        assert heif.is_some()
+        let src: str = heif ?? ""
+        let bytes: Vec<u8> = std.sys.Fs.read(src)?
+        let size: Option<(u32, u32)> = heif_info(bytes.view_of(), 0u32)
+        assert size.is_some()
+        let (w, h): (u32, u32) = size ?? (0u32, 0u32)
+        let buf: Vec<u8> = Vec.filled(w.to_u64() * h.to_u64() * 4u64, 0u8)
+        assert heif_rgba(bytes.view_of(), 0u32, 1u32, mut buf)
+        assert lit_bytes(buf.view_of()) > 0u64
+    }
+}
