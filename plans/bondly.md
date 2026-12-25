@@ -110,7 +110,7 @@ Every picture gets BC7 copies. BC7 is a format the GPU reads directly: no decodi
 
 The zoom anchor is the tile under the pointer, or the selected tile for keyboard zoom.
 
-A tile keeps its current picture until a sharper one is on the GPU, then fades over 120 ms (`Style.fade_enter`). Tiles glide to their new place and size (`View.shared("t<index>")`), and the same tag grows a tile into the viewer.
+A tile keeps its current picture until a sharper one is on the GPU, then fades over 120 ms (`Style.fade_enter`). Tiles snap to their new place and size, with fades and scaling only: `glide-spike` failed, because `View.shared` does not animate a same-node reflow, a FLIP spring needs about two seconds per reflow to stay continuous, sizes never animate in 0.0.22, and the whole grid glides, offscreen tiles included. The same tag still grows a tile into the viewer.
 
 ### Reading
 
@@ -383,7 +383,7 @@ No command in this plan has run yet in `bondly`, because the folder is empty. Th
 
 - [x] 1 `bootstrap`, `bootstrap-contract`
 - [ ] 2 `bvid-contract`
-- [ ] 3 `glide-spike`, `video-spike` (bc7-spike: go 2026-12-25, p99 6.47-7.83 ms, 36-37 MP/s)
+- [ ] 3 `video-spike` (bc7-spike: go 2026-12-25; glide-spike: fallback 2026-12-25, snap kept)
 - [ ] 4 `host-patches`
 - [ ] 5 Wave 1, wave 2, wave 3
 - [ ] 6 Join
