@@ -1,5 +1,347 @@
-/// Dialogs and menus, from `ui/naming.rs`, `ui/grid.rs` and `main.rs`. Stub: the `view-dialogs` card fills it in.
+/// Dialogs and menus, from `ui/naming.rs`, `context_menu` in `ui/grid.rs` and `confirm_dialog`
+/// in `main.rs`. Card `view-dialogs`.
+///
+/// The app draws the grid or viewer, then `dialogs` over it. The New file and New folder dialog
+/// shows the typed name and its error; the keyboard that types into `State.name_edit` stays in the
+/// app. The tile menu opens on the entry `open_menu` already selected, so a row sends one action.
 namespace bondly
 
+/// The width of a dialog panel, in points.
+pub const DIALOG_W: f32 = 360.0
+/// The width of one tile menu, and one menu row's height, in points.
+priv const DG_MENU_W: f32 = 168.0
+priv const DG_MENU_ROW_H: f32 = 28.0
+/// How far a menu stays inside the window's edges, in points.
+priv const DG_EDGE: f32 = 8.0
+priv const DG_RADIUS: f32 = 6.0
+/// The height of the name field, in points.
+priv const DG_FIELD_H: f32 = 32.0
+/// The height of a dialog button, in points.
+priv const DG_BUTTON_H: f32 = 28.0
+
+/// The dialogs' "surface", "raised", "border", "text", "muted" and "accent", from Fondly's
+/// `theme.rs`, as the sidebar and list use them.
+priv fn dg_surface() -> ui.Color { ui.Color.srgb(0x16u8, 0x18u8, 0x1bu8, 1.0) }
+priv fn dg_raised() -> ui.Color { ui.Color.srgb(0x1du8, 0x20u8, 0x24u8, 1.0) }
+priv fn dg_border() -> ui.Color { ui.Color.srgb(0x2au8, 0x2eu8, 0x33u8, 1.0) }
+priv fn dg_text() -> ui.Color { ui.Color.srgb(0xe6u8, 0xe8u8, 0xebu8, 1.0) }
+priv fn dg_muted() -> ui.Color { ui.Color.srgb(0x8bu8, 0x92u8, 0x9au8, 1.0) }
+priv fn dg_accent() -> ui.Color { ui.Color.srgb(0x4cu8, 0x8du8, 0xffu8, 1.0) }
+
+/// The confirm dialog's texts: the one file's name or "N files", and whether it is many.
+@derive(Eq, Show)
+pub struct ConfirmAsk { name: str, plural: bool, title: str }
+
+/// The New file or New folder dialog's texts: its title, the typed name and its error.
+@derive(Eq, Show)
+pub struct NameAsk { title: str, field: str, error: Option<str> }
+
+/// The open tile menu: its entry, its window point already kept inside the window, and its rows.
+@derive(Copy, Eq, Show)
+pub struct MenuAsk { at: u64, x: f32, y: f32, rows: u64 }
+
+/// The file name the dialog names, or the whole path when it has no final part.
+pub fn file_label(path: str) -> str {
+    let name: str = std.path.file_name_in(std.path.host_flavor(), path) ?? return path.clone()
+    name
+}
+
+/// The delete dialog's texts, or none when no delete is open.
+pub fn confirm_ask(s: bondcore.State) -> Option<ConfirmAsk> {
+    let paths: Vec<str> = match s.confirm_delete.clone() {
+        .Some(paths) => paths,
+        .None => return .None,
+    }
+    if paths.len() == 1u64 {
+        return .Some(ConfirmAsk {
+            name: file_label(paths[0u64].clone()),
+            plural: false,
+            title: "Move to Trash?",
+        })
+    }
+    .Some(ConfirmAsk {
+        name: "${paths.len()} files",
+        plural: true,
+        title: "Move to Trash?",
+    })
+}
+
+/// The name dialog's texts, or none when no name is being asked for.
+pub fn name_ask(s: bondcore.State) -> Option<NameAsk> {
+    match s.naming.clone() {
+        .None => .None,
+        .Some(naming) => .Some(NameAsk {
+            title: match naming.kind {
+                .File => "New file",
+                .Folder => "New folder",
+            },
+            field: s.name_edit.clone(),
+            error: naming.error.clone(),
+        }),
+    }
+}
+
+/// How many rows the tile menu has: Open only for a folder or in a picker, Open and Trash
+/// otherwise.
+pub fn menu_rows(s: bondcore.State) -> u64 {
+    if s.pick.is_some() {
+        return 1u64
+    }
+    match s.menu {
+        .None => 2u64,
+        .Some(menu) => {
+            if menu.at < s.entries.len() && s.entries[menu.at].kind is bondcore.Kind.Folder {
+                1u64
+            } else {
+                2u64
+            }
+        },
+    }
+}
+
+/// The open tile menu, or none outside the grid, with no menu, or on a missing entry.
+pub fn menu_ask(s: bondcore.State) -> Option<MenuAsk> {
+    if !(s.screen is bondcore.Screen.Grid) {
+        return .None
+    }
+    let menu: bondcore.Menu = match s.menu {
+        .Some(menu) => menu,
+        .None => return .None,
+    }
+    if menu.at >= s.entries.len() {
+        return .None
+    }
+    let rows: u64 = menu_rows(s)
+    let (x, y) = menu_origin(menu.x, menu.y, s.win, rows)
+    .Some(MenuAsk { at: menu.at, x, y, rows })
+}
+
+/// Keeps a tile menu of `rows` rows at `x, y`, 8 pt inside the window `win`.
+pub fn menu_origin(x: f32, y: f32, win: (f32, f32), rows: u64) -> (f32, f32) {
+    let last_x: f32 = std.f32.max(win.0 - DG_MENU_W - DG_EDGE, DG_EDGE)
+    let last_y: f32 = std.f32.max(win.1 - DG_MENU_ROW_H * rows.to_f32() - DG_EDGE, DG_EDGE)
+    (std.f32.clamp(x, DG_EDGE, last_x), std.f32.clamp(y, DG_EDGE, last_y))
+}
+
+/// One dialog button: its key, caption and the action it sends.
+priv fn dg_button(mut v: ui.View<bondcore.Action>, key: str, caption: str, primary: bool, move action: bondcore.Action) {
+    let fill: ui.Color = if primary { dg_accent() } else { dg_raised() }
+    let st: ui.StyleId = v.style(ui.Style {
+        bg: .Some(fill),
+        radius: DG_RADIUS,
+        pad: ui.Insets.xy(12.0, 0.0),
+        hover_bg: .Some(if primary { dg_accent() } else { dg_border() }),
+    })
+    let ink: ui.StyleId = v.style(ui.Style {
+        color: .Some(dg_text()),
+        font: ui.Font.sized(12.0, ui.FACE_MEDIUM),
+    })
+    v.row(key, ui.Box {
+        h: .Fixed { pt: DG_BUTTON_H },
+        style: st,
+        align: .Center,
+    }) { mut v =>
+        v.on_click(action)
+        v.text("label", caption, ink)
+    }
+}
+
+/// One menu row: its key, caption and the action it applies to the already selected entry.
+priv fn dg_menu_row(mut v: ui.View<bondcore.Action>, key: str, caption: str, move action: bondcore.Action, row_style: ui.StyleId, text_style: ui.StyleId) {
+    v.row(key, ui.Box {
+        w: .Fill,
+        h: .Fixed { pt: DG_MENU_ROW_H },
+        pad: ui.Insets.xy(10.0, 0.0),
+        style: row_style,
+        align: .Center,
+    }) { mut v =>
+        v.on_click(action)
+        v.text("label", caption, text_style)
+    }
+}
+
+/// The right-click menu for the tile it was opened on, at its point kept inside the window.
+priv fn dg_draw_menu(s: bondcore.State, mut v: ui.View<bondcore.Action>) {
+    let ask: MenuAsk = match menu_ask(s) {
+        .Some(ask) => ask,
+        .None => return,
+    }
+    let sheet: ui.StyleId = v.style(ui.Style {
+        bg: .Some(dg_raised()),
+        border_w: 1.0,
+        border: .Some(dg_border()),
+        radius: DG_RADIUS,
+        shadow_blur: 4.0,
+        shadow_dy: 12.0,
+        shadow_alpha: 0.35,
+    })
+    let row_style: ui.StyleId = v.style(ui.Style {
+        hover_bg: .Some(dg_border()),
+    })
+    let text_style: ui.StyleId = v.style(ui.Style {
+        color: .Some(dg_text()),
+        font: ui.Font.sized(12.0, ui.FACE_REGULAR),
+    })
+    v.stack("menu-layer", ui.Box.fill(), |mut v| {
+        v.col("menu-drop", ui.Box.fill(), |mut v| {
+            v.spacer("menu-gap-y", .Fill, .Fixed { pt: ask.y })
+            v.row("menu-drop-row", ui.Box { w: .Fill, h: .Hug }, |mut v| {
+                v.spacer("menu-gap-x", .Fixed { pt: ask.x }, .Fill)
+                v.col("tile-menu", ui.Box {
+                    w: .Fixed { pt: DG_MENU_W },
+                    h: .Hug,
+                    style: sheet,
+                }) { mut v =>
+                    dg_menu_row(mut v, "menu-open", "Open", .Open, row_style, text_style)
+                    if ask.rows == 2u64 {
+                        dg_menu_row(mut v, "menu-trash", "Move to Trash", .AskDelete, row_style, text_style)
+                    }
+                }
+            })
+        })
+    })
+}
+
+/// The panel a dialog sits in: surface, border, radius and padding.
+priv fn dg_panel(mut v: ui.View<bondcore.Action>) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(dg_surface()),
+        border_w: 1.0,
+        border: .Some(dg_border()),
+        radius: DG_RADIUS,
+        pad: ui.Insets.all(18.0),
+    })
+}
+
+/// A dialog's scrim: black over the whole window, a click on it cancels.
+priv fn dg_scrim(mut v: ui.View<bondcore.Action>, key: str, move cancel: bondcore.Action) {
+    let st: ui.StyleId = v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 0.45)),
+        pad: ui.Insets.zero(),
+    })
+    v.rect(key, ui.Box { style: st, w: .Fill, h: .Fill })
+    v.on_click(cancel)
+}
+
+/// Asks before moving the files in `confirm_delete` to Trash. Cancel has the normal color; the
+/// scrim and Escape cancel too.
+priv fn dg_draw_confirm(ask: ConfirmAsk, mut v: ui.View<bondcore.Action>) {
+    let panel: ui.StyleId = dg_panel(mut v)
+    let title_style: ui.StyleId = v.style(ui.Style {
+        color: .Some(dg_text()),
+        font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD),
+    })
+    let text_style: ui.StyleId = v.style(ui.Style {
+        color: .Some(dg_text()),
+        font: ui.Font.sized(12.0, ui.FACE_REGULAR),
+    })
+    let note_style: ui.StyleId = v.style(ui.Style {
+        color: .Some(dg_muted()),
+        font: ui.Font.sized(11.0, ui.FACE_REGULAR),
+    })
+    let note: str = if ask.plural { "They will be moved to Trash." } else { "This file will be moved to Trash." }
+    v.stack("confirm-layer", ui.Box.fill(), |mut v| {
+        dg_scrim(mut v, "confirm-scrim", .CancelDelete)
+        v.col("confirm-center", ui.Box {
+            w: .Fill,
+            h: .Fill,
+            align: .Center,
+            justify: .Center,
+        }) { mut v =>
+            v.col("confirm-dialog", ui.Box {
+                w: .Fixed { pt: DIALOG_W },
+                h: .Hug,
+                gap: 12.0,
+                style: panel,
+            }) { mut v =>
+                v.text("confirm-title", ask.title.clone(), title_style)
+                v.text("confirm-name", ask.name.clone(), text_style)
+                v.text("confirm-note", note.clone(), note_style)
+                v.row("confirm-actions", ui.Box {
+                    w: .Fill,
+                    h: .Hug,
+                    gap: 8.0,
+                    justify: .End,
+                }) { mut v =>
+                    dg_button(mut v, "confirm-cancel", "Cancel", false, .CancelDelete)
+                    dg_button(mut v, "confirm-delete", "Delete", true, .ConfirmDelete)
+                }
+            }
+        }
+    })
+}
+
+/// The New file or New folder dialog: the typed name, its error, and Cancel and Create.
+priv fn dg_draw_name(ask: NameAsk, mut v: ui.View<bondcore.Action>) {
+    let panel: ui.StyleId = dg_panel(mut v)
+    let title_style: ui.StyleId = v.style(ui.Style {
+        color: .Some(dg_text()),
+        font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD),
+    })
+    let field_style: ui.StyleId = v.style(ui.Style {
+        bg: .Some(dg_raised()),
+        border_w: 1.0,
+        border: .Some(dg_border()),
+        radius: DG_RADIUS,
+        pad: ui.Insets.xy(8.0, 0.0),
+    })
+    let text_style: ui.StyleId = v.style(ui.Style {
+        color: .Some(dg_text()),
+        font: ui.Font.sized(12.0, ui.FACE_REGULAR),
+    })
+    let error_style: ui.StyleId = v.style(ui.Style {
+        color: .Some(dg_accent()),
+        font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD),
+    })
+    v.stack("new-layer", ui.Box.fill(), |mut v| {
+        dg_scrim(mut v, "new-scrim", .CancelNew)
+        v.col("new-center", ui.Box {
+            w: .Fill,
+            h: .Fill,
+            align: .Center,
+            justify: .Center,
+        }) { mut v =>
+            v.col("new-dialog", ui.Box {
+                w: .Fixed { pt: DIALOG_W },
+                h: .Hug,
+                gap: 12.0,
+                style: panel,
+            }) { mut v =>
+                v.text("new-title", ask.title.clone(), title_style)
+                v.row("new-name", ui.Box {
+                    w: .Fill,
+                    h: .Fixed { pt: DG_FIELD_H },
+                    style: field_style,
+                    align: .Center,
+                }) { mut v =>
+                    v.text("new-name-text", ask.field.clone(), text_style)
+                }
+                if ask.error is .Some(error) {
+                    v.text("new-error", error.clone(), error_style)
+                }
+                v.row("new-actions", ui.Box {
+                    w: .Fill,
+                    h: .Hug,
+                    gap: 8.0,
+                    justify: .End,
+                }) { mut v =>
+                    dg_button(mut v, "new-cancel", "Cancel", false, .CancelNew)
+                    dg_button(mut v, "new-create", "Create", true, .ConfirmNew)
+                }
+            }
+        }
+    })
+}
+
+/// The dialogs and tile menu over the screen. The app draws the grid or viewer, then this.
 pub fn dialogs(s: bondcore.State, mut v: ui.View<bondcore.Action>) {
+    dg_draw_menu(s, mut v)
+    match confirm_ask(s) {
+        .Some(ask) => dg_draw_confirm(ask, mut v),
+        .None => (),
+    }
+    match name_ask(s) {
+        .Some(ask) => dg_draw_name(ask, mut v),
+        .None => (),
+    }
 }

@@ -1,0 +1,276 @@
+/// The dialogs' and tile menu's rules, ported from Fondly's `ui/naming.rs`,
+/// `context_menu` in `ui/grid.rs` and `confirm_dialog` in `main.rs` under the same names where
+/// they carry over. Fondly checked the naming dialog through a live `Runtime` and clicks, and
+/// file creation itself belongs to `core/naming.blood`; this card draws a `ui.View` the app owns,
+/// so those rules are checked on the pure functions the drawing uses.
+namespace bondly
+
+/// An image called `name` in `/photos`, `size` bytes long.
+priv fn dg_file(index: u64, name: str) -> bondcore.Entry {
+    bondcore.Entry {
+        path: std.path.join("/photos", name.clone()),
+        name: name.clone(),
+        kind: .Image,
+        mtime: index.to_i64(),
+        taken: index.to_i64(),
+        size: 1_000u64,
+    }
+}
+
+/// A folder called `name` in `/photos`.
+priv fn dg_folder(name: str) -> bondcore.Entry {
+    let e: bondcore.Entry = dg_file(0u64, name)
+    e.kind = .Folder
+    e.size = 0u64
+    e
+}
+
+/// A grid state on `/photos` showing `entries`, with no dialog open.
+priv fn dg_state(move entries: Vec<bondcore.Entry>) -> bondcore.State {
+    let len: u64 = entries.len()
+    bondcore.State {
+        dir: "/photos",
+        cell: 200.0,
+        visible: (0u64, len),
+        win: (1_000.0, 700.0),
+        view: bondcore.PhotoView { zoom: 1.0, pan: (0.0, 0.0), quarter_turns: 0 },
+        entries,
+    }
+}
+
+/// A grid state with two photos and a folder, the menu open on entry `at`.
+priv fn dg_menu_state(at: u64, x: f32, y: f32) -> bondcore.State {
+    let entries: Vec<bondcore.Entry> = Vec.new()
+    entries.push(dg_file(0u64, "a.jpg"))
+    entries.push(dg_file(1u64, "b.jpg"))
+    entries.push(dg_folder("album"))
+    let s: bondcore.State = dg_state(entries)
+    s.menu = .Some(bondcore.Menu { at, x, y })
+    s
+}
+
+/// A state asking to delete `paths`.
+priv fn dg_confirm_state(move paths: Vec<str>) -> bondcore.State {
+    let entries: Vec<bondcore.Entry> = Vec.new()
+    entries.push(dg_file(0u64, "a.jpg"))
+    let s: bondcore.State = dg_state(entries)
+    s.confirm_delete = .Some(paths)
+    s
+}
+
+/// A state asking for a new item of `kind`, with `name` typed.
+priv fn dg_name_state(kind: bondcore.NewKind, move name: str) -> bondcore.State {
+    let entries: Vec<bondcore.Entry> = Vec.new()
+    let s: bondcore.State = dg_state(entries)
+    bondcore.ask_name(mut s, kind)
+    s.name_edit = name
+    s
+}
+
+test "the_confirm_dialog_names_the_file_not_the_folder" {
+    assert file_label("/photos/embedded-preview.jpg") == "embedded-preview.jpg"
+    assert file_label("/") == "/"
+    assert file_label("/photos") == "photos"
+}
+
+test "the_confirm_dialog_asks_about_one_file_or_many" {
+    let paths: Vec<str> = Vec.new()
+    paths.push("/photos/a.jpg")
+    let one: bondcore.State = dg_confirm_state(move paths)
+    match confirm_ask(one) {
+        .Some(ask) => {
+            assert ask.name == "a.jpg"
+            assert !ask.plural
+            assert ask.title == "Move to Trash?"
+        },
+        .None => assert false,
+    }
+
+    let many: Vec<str> = Vec.new()
+    for i in 0u64..3u64 {
+        many.push(std.path.join("/photos", "f$i.jpg"))
+    }
+    let several: bondcore.State = dg_confirm_state(move many)
+    match confirm_ask(several) {
+        .Some(ask) => {
+            assert ask.name == "3 files"
+            assert ask.plural
+            assert ask.title == "Move to Trash?"
+        },
+        .None => assert false,
+    }
+}
+
+test "the_confirm_dialog_says_nothing_without_a_file" {
+    let entries: Vec<bondcore.Entry> = Vec.new()
+    entries.push(dg_file(0u64, "a.jpg"))
+    let quiet: bondcore.State = dg_state(entries)
+    assert confirm_ask(quiet) == .None
+
+    let paths: Vec<str> = Vec.new()
+    paths.push("/photos/a.jpg")
+    let asked: bondcore.State = dg_confirm_state(move paths)
+    assert confirm_ask(asked) != .None
+}
+
+test "menu_rows_open_and_trash_their_target" {
+    let photo: bondcore.State = dg_menu_state(1u64, 300.0, 200.0)
+    assert menu_rows(photo) == 2u64
+    match menu_ask(photo) {
+        .Some(ask) => {
+            assert ask.at == 1u64
+            assert ask.rows == 2u64
+            // Entry 1 is beside the two neighbours the menu must not speak for.
+            assert photo.entries[ask.at].name == "b.jpg"
+        },
+        .None => assert false,
+    }
+
+    let folder: bondcore.State = dg_menu_state(2u64, 600.0, 400.0)
+    assert menu_rows(folder) == 1u64
+    match menu_ask(folder) {
+        .Some(ask) => assert ask.rows == 1u64,
+        .None => assert false,
+    }
+
+    // A picker never deletes: its menu is Open alone, even on a photo.
+    let picking: bondcore.State = dg_menu_state(1u64, 300.0, 200.0)
+    picking.pick = .Some(bondcore.Pick { mode: .Open, out: "/tmp/bondly-pick" })
+    assert menu_rows(picking) == 1u64
+}
+
+test "menu_origin_stays_inside_the_window" {
+    let win: (f32, f32) = (1_000.0, 700.0)
+    assert menu_origin(100.0, 120.0, win, 2u64) == (100.0, 120.0)
+    let (x, y) = menu_origin(980.0, 690.0, win, 2u64)
+    assert x >= 8.0 && y >= 8.0
+    assert x + 168.0 <= 1_000.0 - 8.0
+    assert y + 28.0 * 2.0 <= 700.0 - 8.0
+    assert menu_origin(-50.0, -10.0, win, 2u64) == (8.0, 8.0)
+}
+
+test "the_menu_opens_only_in_the_grid" {
+    let entries: Vec<bondcore.Entry> = Vec.new()
+    entries.push(dg_file(0u64, "a.jpg"))
+    let no_menu: bondcore.State = dg_state(entries)
+    assert menu_ask(no_menu) == .None
+
+    let viewer: bondcore.State = dg_menu_state(0u64, 300.0, 200.0)
+    viewer.screen = .Viewer
+    assert menu_ask(viewer) == .None
+
+    let missing: bondcore.State = dg_menu_state(5u64, 300.0, 200.0)
+    assert menu_ask(missing) == .None
+
+    let open: bondcore.State = dg_menu_state(0u64, 300.0, 200.0)
+    match menu_ask(open) {
+        .Some(ask) => {
+            assert ask.rows == 2u64
+            assert ask.x == 300.0 && ask.y == 200.0
+        },
+        .None => assert false,
+    }
+}
+
+test "the_name_dialog_titles_the_kind" {
+    let file: bondcore.State = dg_name_state(.File, "")
+    match name_ask(file) {
+        .Some(ask) => assert ask.title == "New file",
+        .None => assert false,
+    }
+    let folder: bondcore.State = dg_name_state(.Folder, "")
+    match name_ask(folder) {
+        .Some(ask) => assert ask.title == "New folder",
+        .None => assert false,
+    }
+}
+
+test "the_name_dialog_shows_the_name_and_error" {
+    let entries: Vec<bondcore.Entry> = Vec.new()
+    let s: bondcore.State = dg_state(entries)
+    assert name_ask(s) == .None
+
+    let typed: bondcore.State = dg_name_state(.File, "notes.md")
+    match name_ask(typed) {
+        .Some(ask) => {
+            assert ask.field == "notes.md"
+            assert ask.error == .None
+        },
+        .None => assert false,
+    }
+
+    typed.naming = .Some(bondcore.Naming { kind: .File, error: .Some("a name is required") })
+    match name_ask(typed) {
+        .Some(ask) => assert ask.error == .Some("a name is required"),
+        .None => assert false,
+    }
+}
+
+/// A window state and every action the dialogs sent it, for the headless frame tests.
+priv struct DgApp {
+    s: bondcore.State,
+    sent: Vec<bondcore.Action> = Vec.new(),
+}
+
+/// Draws `DgApp.s` under the dialogs, as `main::view` draws the screen and then them.
+priv fn dg_app_draw(app: DgApp, mut v: ui.View<bondcore.Action>) {
+    dialogs(app.s, mut v)
+}
+
+/// Records the dialog's message, as the app's update answers it.
+priv fn dg_app_on(mut app: DgApp, move msg: bondcore.Action, move cmds: ui.Cmds<bondcore.Action>) -> ui.Cmds<bondcore.Action> {
+    app.sent.push(msg)
+    cmds
+}
+
+/// The confirm dialog is mounted with its two buttons, and Delete sends `ConfirmDelete`.
+test "the_confirm_dialog_mounts_its_buttons" {
+    let paths: Vec<str> = Vec.new()
+    paths.push("/photos/a.jpg")
+    let s: bondcore.State = dg_confirm_state(move paths)
+    let w = ui.Scene.open<bondcore.Action>(64u64, 1_000.0, 700.0)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(.Dark)
+    let text = ui.OutlineText {}
+    let app = DgApp { s }
+    let _ = w.step_with(app, mut sh, text, dg_app_draw)
+
+    let dialog = ui.key("confirm-layer").child("confirm-center").child("confirm-dialog")
+    let delete = dialog.child("confirm-actions").child("confirm-delete")
+    let .Some(panel) = w.slab.shown.find(dialog) else { assert false; return }
+    assert w.slab.shown.presented[panel].w == DIALOG_W
+    assert w.slab.shown.find(dialog.child("confirm-name")) != .None
+    assert w.slab.shown.find(delete) != .None
+
+    let .Some(at) = w.slab.shown.find(delete) else { assert false; return }
+    let id: ui.Id = w.slab.shown.id[at]
+    w.input_with(mut app, .Activate { id: id }, dg_app_draw, dg_app_on)
+    let _ = w.step_with(app, mut sh, text, dg_app_draw)
+    assert app.sent.len() == 1u64
+    assert app.sent[0u64] == .ConfirmDelete
+}
+
+/// The name dialog shows the typed name and its error, and Cancel sends `CancelNew`.
+test "the_name_dialog_mounts_the_name_and_its_cancel" {
+    let s: bondcore.State = dg_name_state(.Folder, "album")
+    s.naming = .Some(bondcore.Naming { kind: .Folder, error: .Some("album already exists") })
+    let w = ui.Scene.open<bondcore.Action>(64u64, 1_000.0, 700.0)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(.Dark)
+    let text = ui.OutlineText {}
+    let app = DgApp { s }
+    let _ = w.step_with(app, mut sh, text, dg_app_draw)
+
+    let dialog = ui.key("new-layer").child("new-center").child("new-dialog")
+    let cancel = dialog.child("new-actions").child("new-cancel")
+    assert w.slab.shown.find(dialog.child("new-name").child("new-name-text")) != .None
+    assert w.slab.shown.find(dialog.child("new-error")) != .None
+    assert w.slab.shown.find(dialog.child("new-actions").child("new-create")) != .None
+
+    let .Some(at) = w.slab.shown.find(cancel) else { assert false; return }
+    let id: ui.Id = w.slab.shown.id[at]
+    w.input_with(mut app, .Activate { id: id }, dg_app_draw, dg_app_on)
+    let _ = w.step_with(app, mut sh, text, dg_app_draw)
+    assert app.sent.len() == 1u64
+    assert app.sent[0u64] == .CancelNew
+}
