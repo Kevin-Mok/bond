@@ -25,13 +25,15 @@ The name is the relation. Blood is the language; the bond is what you have with 
 
 ## The BC7 Spike, In Numbers
 
-`scripts/spike-bc7` builds one binary, runs it headless for the timing and live for the screenshot, and prints a single gate line. Four runs on 2026-12-25 (GTX 1070, 60 Hz, Vulkan):
+`scripts/spike-bc7` builds one binary, runs it headless for the timing and live for the screenshot, and prints a single gate line. Nine runs on 2026-12-25 (GTX 1070, 60 Hz, Vulkan), the last five through `scripts/spike-bc7-runs`:
 
 | What | Measured | Budget |
 |---|---|---|
-| BC7 encode, bc7enc16, one thread, 2.8 MP pictures | 36.3-37.5 MP/s | ≥ 8 MP/s |
-| 600 tiles, 600 distinct copies, tile size sweeping 96 → 1024 pt | p99 6.47-7.83 ms, max 7.2-25.2 ms | p99 ≤ 16.7 ms, max ≤ 33 ms |
+| BC7 encode, bc7enc16, one thread, 2.8 MP pictures | 25.8-37.5 MP/s | ≥ 8 MP/s |
+| 600 tiles, 600 distinct copies, tile size sweeping 96 → 1024 pt | p99 3.50-7.83 ms, max 4.92-25.2 ms | p99 ≤ 16.7 ms, max ≤ 33 ms |
 | Edge bleeding between neighbouring tiles | 6 px of pure background, no blended pixel | none |
+
+One three-run batch on a box with the desktop GPU in use reached p99 10.30 ms and max 21.25 ms, still inside the gate: the tail moves with what else is drawing, not with the tile work. Quote a sample range from `scripts/spike-bc7-runs`, never a single run.
 
 The same BC7 copy drawn at a larger tile size — the GPU picks a coarser mip, so no second upload happens:
 
