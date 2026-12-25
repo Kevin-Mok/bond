@@ -1,4 +1,4 @@
-/// `bc7-spike`: draws 600 tiles from one BC7 page layer while the tile size sweeps 96 -> 1024 pt.
+/// `bc7-spike`: draws 600 tiles from 600 BC7 page layers while the tile size sweeps 96 -> 1024 pt.
 /// Prints and writes one line per frame with the work that frame's draw and present took, and
 /// checks the BC7 copy, its mips and a page's second layer in a headless window before that.
 namespace bondly.spike_bc7
@@ -29,6 +29,9 @@ const BG: (u8, u8, u8) = (16u8, 18u8, 22u8)
     pic: ui.ImageId
     /// A second layer of the same BC7 page, to prove a page's layers are addressed apart.
     alt: ui.ImageId = ui.ImageId.none()
+    /// The timed phase's 600 uploaded layers, one page layer per tile, so every tile's draw binds
+    /// its own image. The probes and the screenshot leave these none and draw `pic` instead.
+    tiles: [ui.ImageId; 600] = [ui.ImageId.none(); 600]
     tile: f32 = MIN_PT
     quit: bool = false
 }
@@ -66,8 +69,15 @@ fn style_bg(mut v: ui.View<Msg>) -> ui.StyleId {
     v.style(ui.Style { bg: .Some(ui.Color.srgb(16u8, 18u8, 22u8, 1.0)) })
 }
 
-/// The timed view: `TILES` pictures sharing one BC7 image id, in as many columns as the sweep's
-/// size leaves room for. Every tile keeps its picture from 96 to 1024 pt, because the GPU mips do.
+/// The image a tile draws: its own uploaded layer in the timed phase, else the shared picture.
+fn tile_id(s: Spike, i: u64) -> ui.ImageId {
+    let id = s.tiles[i]
+    if id.is_none() { s.pic } else { id }
+}
+
+/// The timed view: `TILES` pictures, each from its own BC7 page layer in the timed phase, in as
+/// many columns as the sweep's size leaves room for. Every tile keeps its picture from 96 to
+/// 1024 pt, because the GPU mips do.
 fn draw(s: Spike, mut v: ui.View<Msg>) {
     let st = style_bg(mut v)
     let cols: u64 = {
@@ -81,7 +91,7 @@ fn draw(s: Spike, mut v: ui.View<Msg>) {
             v.row("r$r", ui.Box { gap: GAP }) { mut v =>
                 for c in 0..cols {
                     if r * cols + c < TILES {
-                        v.image("t$c", ui.Size { w: s.tile, h: s.tile }, s.pic)
+                        v.image("t$c", ui.Size { w: s.tile, h: s.tile }, tile_id(s, r * cols + c))
                     }
                 }
             }
@@ -284,8 +294,13 @@ fn timed(pic: Vec<u8>, edge: u32, tile: Vec<u8>) -> u8 needs { ui.WindowHost, st
         }
         ids.push(id)
     }
-    say("spike: tiles=${TILE_COUNT} uploaded=${TILE_COUNT - failed} layers=${TILE_COUNT}\n")
-    if failed > 0u64 { return 4u8 }
+    // Every tile must draw a different page layer, or the sweep times one bind group 600 times.
+    let repeated: u64 = 0u64
+    for i in 1..TILE_COUNT {
+        if ids[i].raw <= ids[i - 1u64].raw { repeated += 1u64 }
+    }
+    say("spike: tiles=${TILE_COUNT} uploaded=${TILE_COUNT - failed} layers=${TILE_COUNT} repeated=$repeated\n")
+    if failed > 0u64 || repeated > 0u64 { return 4u8 }
 
     let sc = ui.Scene.open<Msg>(4096u64, W_PT, H_PT)
     sc.prefer(.Instant)
@@ -293,6 +308,7 @@ fn timed(pic: Vec<u8>, edge: u32, tile: Vec<u8>) -> u8 needs { ui.WindowHost, st
     let ev = std.buf.filled<ui.engine.HostEvent>(64u64, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
     let lines: Vec<str> = Vec.with_capacity<str>(FRAMES)
     let s = Spike { pic: img }
+    for i in 0..TILE_COUNT { s.tiles[i] = ids[i] }
     for f in 0..FRAMES {
         s.tile = sweep(f)
         let t0 = std.perf.now_ns()
