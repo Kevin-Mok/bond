@@ -1,5 +1,593 @@
-/// The list view, ported from Fondly's `ui/list.rs`. Stub: the `view-list` card fills it in.
+/// The list view, ported from Fondly's `ui/list.rs`. Card `view-list`.
+///
+/// A header that sorts, over one row per entry. The app owns the window: `State.visible` is the
+/// rows to draw, as the grid's span is for tiles, so a folder of 5,000 draws only what fits and
+/// `State.cols` stays at one so `Action.Row` moves exactly one entry. Previews come from `Pool`.
 namespace bondly
 
-pub fn list_view(s: bondcore.State, p: Pool, mut v: ui.View<bondcore.Action>) {
+/// Height of the fixed column header, in points.
+pub const HEADER_H: f32 = 28.0
+/// Row height with previews, in points.
+pub const ROW_THUMBS_H: f32 = 48.0
+/// Row height with a small type label instead, in points.
+pub const ROW_PLAIN_H: f32 = 28.0
+/// Ext column width, in points.
+priv const EXT_W: f32 = 64.0
+/// Modified and Created column width, in points.
+priv const DATE_W: f32 = 140.0
+/// Size column width, in points.
+priv const SIZE_W: f32 = 90.0
+/// Length and Items column width, in points.
+priv const DETAIL_W: f32 = 80.0
+/// The column menu's width, in points.
+priv const MENU_W: f32 = 176.0
+/// One column menu row's height, in points.
+priv const MENU_ROW_H: f32 = 28.0
+/// Below this list width Created hides.
+priv const CREATED_MIN: f32 = 760.0
+/// Below this list width Ext hides too.
+priv const EXT_MIN: f32 = 560.0
+/// Below this list width Length and Items hide first, before Created.
+priv const DETAIL_MIN: f32 = 900.0
+/// The most letters a type label shows, as `tile::EXT_MAX`.
+priv const EXT_MAX: u64 = 5u64
+/// The preview's inset from a row's height, with previews and without.
+priv const ART_INSET: f32 = 8.0
+priv const ART_INSET_PLAIN: f32 = 6.0
+/// The gap between a row's preview and its name.
+priv const NAME_GAP: f32 = 6.0
+/// A cell's left and right padding.
+priv const CELL_PAD: f32 = 8.0
+
+/// The list's "surface", "raised", "border", "text", "muted" and "accent", from Fondly's
+/// `theme.rs`.
+priv fn lt_surface() -> ui.Color { ui.Color.srgb(0x16u8, 0x18u8, 0x1bu8, 1.0) }
+priv fn lt_raised() -> ui.Color { ui.Color.srgb(0x1du8, 0x20u8, 0x24u8, 1.0) }
+priv fn lt_border() -> ui.Color { ui.Color.srgb(0x2au8, 0x2eu8, 0x33u8, 1.0) }
+priv fn lt_text() -> ui.Color { ui.Color.srgb(0xe6u8, 0xe8u8, 0xebu8, 1.0) }
+priv fn lt_muted() -> ui.Color { ui.Color.srgb(0x8bu8, 0x92u8, 0x9au8, 1.0) }
+priv fn lt_accent() -> ui.Color { ui.Color.srgb(0x4cu8, 0x8du8, 0xffu8, 1.0) }
+
+/// How a row is tinted: the selected row wins over a marked one.
+@derive(Eq, Copy)
+priv enum RowTone { Plain, Marked, Selected }
+
+/// The styles one frame reuses, built once per draw.
+priv struct ListStyles {
+    header: ui.StyleId,
+    header_cell: ui.StyleId,
+    label_l: ui.StyleId,
+    label_r: ui.StyleId,
+    label_l_active: ui.StyleId,
+    label_r_active: ui.StyleId,
+    row_plain: ui.StyleId,
+    row_marked: ui.StyleId,
+    row_selected: ui.StyleId,
+    name_cell: ui.StyleId,
+    name_text: ui.StyleId,
+    value: ui.StyleId,
+    value_dim: ui.StyleId,
+    icon_big: ui.StyleId,
+    icon_small: ui.StyleId,
+    empty_box: ui.StyleId,
+    empty_text: ui.StyleId,
+    menu: ui.StyleId,
+    menu_row: ui.StyleId,
+    menu_text: ui.StyleId,
+}
+
+/// The height of a list row: with a preview, or with the small type label.
+pub fn row_height(s: bondcore.State) -> f32 {
+    if s.list_thumbs { ROW_THUMBS_H } else { ROW_PLAIN_H }
+}
+
+/// The side of a row's preview or type label, in points.
+pub fn art_side(s: bondcore.State) -> f32 {
+    if s.list_thumbs { row_height(s) - ART_INSET } else { row_height(s) - ART_INSET_PLAIN }
+}
+
+/// The size a preview is asked for, in device pixels: none when the list shows no previews.
+pub fn preview_px(s: bondcore.State, side: f32) -> f32 {
+    if s.list_thumbs { side * s.scale } else { 0.0 }
+}
+
+/// A row preview's key, so a test can see whether one was drawn.
+pub fn preview_key(path: str) -> str {
+    "row-preview-${path}"
+}
+
+pub fn is_shown(s: bondcore.State, column: bondcore.Column) -> bool {
+    s.columns.contains(column)
+}
+
+/// The columns a list of `width` points draws, in their fixed left-to-right order.
+pub fn shown_columns(s: bondcore.State, width: f32) -> Vec<bondcore.Column> {
+    let out: Vec<bondcore.Column> = Vec.new()
+    out.push(.Name)
+    if is_shown(s, .Ext) && width >= EXT_MIN {
+        out.push(.Ext)
+    }
+    if is_shown(s, .Modified) {
+        out.push(.Modified)
+    }
+    if is_shown(s, .Created) && width >= CREATED_MIN {
+        out.push(.Created)
+    }
+    if is_shown(s, .Size) {
+        out.push(.Size)
+    }
+    if width >= DETAIL_MIN {
+        if is_shown(s, .Length) {
+            out.push(.Length)
+        }
+        if is_shown(s, .Items) {
+            out.push(.Items)
+        }
+    }
+    out
+}
+
+/// The width a column takes, or 0 for Name, which takes the spare width.
+pub fn column_width(column: bondcore.Column) -> f32 {
+    match column {
+        .Name => 0.0,
+        .Ext => EXT_W,
+        .Modified | .Created => DATE_W,
+        .Size => SIZE_W,
+        .Length | .Items => DETAIL_W,
+    }
+}
+
+/// The Name cell's width: the list width less every fixed column it shows.
+pub fn name_width(s: bondcore.State, width: f32) -> f32 {
+    let columns: Vec<bondcore.Column> = shown_columns(s, width)
+    let fixed: f32 = 0.0
+    for i in 0..columns.len() {
+        fixed = fixed + column_width(columns[i])
+    }
+    std.f32.max(width - fixed, 40.0)
+}
+
+pub fn column_title(column: bondcore.Column) -> str {
+    match column {
+        .Name => "Name",
+        .Ext => "Ext",
+        .Modified => "Modified",
+        .Created => "Created",
+        .Size => "Size",
+        .Length => "Length",
+        .Items => "Items",
+    }
+}
+
+pub fn column_key(column: bondcore.Column) -> str {
+    match column {
+        .Name => "col-name",
+        .Ext => "col-ext",
+        .Modified => "col-modified",
+        .Created => "col-created",
+        .Size => "col-size",
+        .Length => "col-length",
+        .Items => "col-items",
+    }
+}
+
+pub fn column_sort_key(column: bondcore.Column) -> bondcore.SortKey {
+    match column {
+        .Name => .Name,
+        .Ext => .Ext,
+        .Modified => .Modified,
+        .Created => .Created,
+        .Size => .Size,
+        .Length | .Items => .Name,
+    }
+}
+
+/// Numbers sit at the right of their column, in the header as in the rows.
+pub fn column_right(column: bondcore.Column) -> bool {
+    column is .Size | .Length | .Items
+}
+
+/// Length and Items do not sort: their values would need every file in the folder read first.
+pub fn sorts(column: bondcore.Column) -> bool {
+    !(column is .Length | .Items)
+}
+
+/// The header caption: the title, with a marker when this column's sort is active.
+pub fn column_caption(column: bondcore.Column, sort: bondcore.Sort) -> str {
+    let title: str = column_title(column)
+    if !sorts(column) || bondcore.key(sort) != column_sort_key(column) {
+        return title
+    }
+    if bondcore.descending(sort) {
+        "${title}▾"
+    } else {
+        "${title}▴"
+    }
+}
+
+/// The sort a header press applies, as `sort_button` does: the key's default, or its flip when
+/// that key is already active.
+pub fn header_sort(column: bondcore.Column, current: bondcore.Sort) -> Option<bondcore.Sort> {
+    if !sorts(column) {
+        return .None
+    }
+    let key: bondcore.SortKey = column_sort_key(column)
+    if bondcore.key(current) == key {
+        .Some(bondcore.flipped(current))
+    } else {
+        .Some(bondcore.default_for(key))
+    }
+}
+
+/// The columns the header's menu offers. Name has no row: it is always shown.
+pub fn menu_columns() -> Vec<bondcore.Column> {
+    let out: Vec<bondcore.Column> = Vec.new()
+    out.push(.Ext)
+    out.push(.Modified)
+    out.push(.Created)
+    out.push(.Size)
+    out.push(.Length)
+    out.push(.Items)
+    out
+}
+
+/// One menu row's caption: a tick when the column is on.
+pub fn menu_caption(s: bondcore.State, column: bondcore.Column) -> str {
+    if s.columns.contains(column) {
+        "✓ ${column_title(column)}"
+    } else {
+        "  ${column_title(column)}"
+    }
+}
+
+/// What a file with no preview shows, as `tile::ext_label`: "MD", or "FILE" with no extension.
+pub fn ext_label(name: str) -> str {
+    let dot: u64 = std.text.rfind(name, ".") ?? return "FILE"
+    if dot == 0u64 || dot + 1u64 == name.len {
+        return "FILE"
+    }
+    let ext: str = std.text.ascii_upper_str(name[dot + 1u64..].clone())
+    if ext.len > EXT_MAX { ext[0u64..EXT_MAX].clone() } else { ext }
+}
+
+/// The small label a row shows where Fondly draws a type glyph.
+pub fn icon_label(e: bondcore.Entry) -> str {
+    match e.kind {
+        .Folder => "DIR",
+        .Video => "VID",
+        .Image | .Other => ext_label(e.name),
+    }
+}
+
+pub fn row_tone(s: bondcore.State, index: u64) -> RowTone {
+    let path: str = s.entries[index].path.clone()
+    let selected: bool = index == s.selected
+    if selected {
+        return .Selected
+    }
+    if s.marked.contains(path) {
+        return .Marked
+    }
+    .Plain
+}
+
+/// The message a press on row `index` sends: the selected entry opens, any other one is selected.
+pub fn row_action(s: bondcore.State, index: u64) -> bondcore.Action {
+    if index == s.selected {
+        .Open
+    } else {
+        .Select(index)
+    }
+}
+
+/// The rows this frame draws: `State.visible`, clamped to the folder.
+pub fn visible_span(s: bondcore.State) -> (u64, u64) {
+    let len: u64 = s.entries.len()
+    let first: u64 = std.num.min(s.visible.0, len)
+    let end: u64 = std.num.max(std.num.min(s.visible.1, len), first)
+    (first, end)
+}
+
+/// The drag box geometry: one entry per row, so a drag marks rows.
+pub fn list_geo(s: bondcore.State, width: f32) -> bondcore.Geo {
+    bondcore.Geo { cols: 1u64, size: (width, row_height(s)), gap: 0.0, rows: true }
+}
+
+/// Keeps `State.cols` at one in the list, so `Action.Row` moves one entry, and remembers the
+/// width the entries get.
+pub fn lay_out_list(mut s: bondcore.State, width: f32) {
+    if width > 0.0 && std.f32.abs(s.grid_w - width) > 0.5 {
+        s.grid_w = width
+    }
+    if s.cols != 1u64 {
+        s.cols = 1u64
+    }
+}
+
+/// The value a Length or Items cell shows, or "–" while it loads or cannot be read.
+pub fn detail_text(s: bondcore.State, e: bondcore.Entry, column: bondcore.Column) -> str {
+    let detail: Option<bondcore.Detail> = s.details.lookup(e.path.clone())
+    match detail {
+        .Some(d) => match d {
+            bondcore.Detail.Length(seconds) => match column {
+                .Length => match seconds {
+                    .Some(n) => bondcore.length_label(n),
+                    .None => "–",
+                },
+                _ => "–",
+            },
+            bondcore.Detail.Items(count) => match column {
+                .Items => match count {
+                    .Some(n) => "$n",
+                    .None => "–",
+                },
+                _ => "–",
+            },
+        },
+        .None => "–",
+    }
+}
+
+/// The text one row shows in `column`. Dates fail when the clock cannot name the zone.
+pub fn cell_text(s: bondcore.State, e: bondcore.Entry, column: bondcore.Column) -> str needs { std.sys.Clock } fails { std.sys.IoError } {
+    match column {
+        .Name => e.name.clone(),
+        .Ext => bondcore.ext_text(e),
+        .Modified => bondcore.date_label(e.mtime)?,
+        .Created => match e.created {
+            .Some(seconds) => bondcore.date_label(seconds)?,
+            .None => "–",
+        },
+        .Size => if e.kind is .Folder { "" } else { human_size(e.size) },
+        .Length | .Items => detail_text(s, e, column),
+    }
+}
+
+/// The styles for one frame, as the window's theme gives them.
+priv fn list_styles(mut v: ui.View<bondcore.Action>) -> ListStyles {
+    let label: ui.Style = ui.Style {
+        color: .Some(lt_muted()),
+        font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD),
+        text_align: .Some(.Left),
+    }
+    let label_end: ui.Style = ui.Style { text_align: .Some(.Right), ..label }
+    let label_active: ui.Style = ui.Style { color: .Some(lt_accent()), ..label }
+    let label_active_end: ui.Style = ui.Style { color: .Some(lt_accent()), text_align: .Some(.Right), ..label }
+    ListStyles {
+        header: v.style(ui.Style {
+            bg: .Some(lt_surface()),
+            border_w: 1.0,
+            border: .Some(lt_border()),
+            pad: ui.Insets.xy(CELL_PAD, 0.0),
+        }),
+        header_cell: v.style(ui.Style { hover_bg: .Some(lt_raised()), radius: 4.0, pad: ui.Insets.xy(CELL_PAD, 0.0) }),
+        label_l: v.style(label),
+        label_r: v.style(label_end),
+        label_l_active: v.style(label_active),
+        label_r_active: v.style(label_active_end),
+        row_plain: v.style(ui.Style {}),
+        row_marked: v.style(ui.Style { bg: .Some(lt_raised()) }),
+        row_selected: v.style(ui.Style { bg: .Some(ui.Color.with_alpha(lt_accent(), 0.16)) }),
+        name_cell: v.style(ui.Style { hover_bg: .Some(lt_raised()), radius: 4.0, pad: ui.Insets.xy(CELL_PAD, 0.0) }),
+        name_text: v.style(ui.Style { color: .Some(lt_text()), font: ui.Font.sized(12.0, ui.FACE_REGULAR) }),
+        value: v.style(ui.Style {
+            color: .Some(lt_text()),
+            font: ui.Font.sized(11.0, ui.FACE_REGULAR),
+            text_align: .Some(.Right),
+        }),
+        value_dim: v.style(ui.Style {
+            color: .Some(lt_muted()),
+            font: ui.Font.sized(11.0, ui.FACE_REGULAR),
+            text_align: .Some(.Right),
+        }),
+        icon_big: v.style(ui.Style {
+            color: .Some(lt_muted()),
+            font: ui.Font.sized(10.0, ui.FACE_SEMIBOLD),
+            text_align: .Some(.Center),
+        }),
+        icon_small: v.style(ui.Style {
+            color: .Some(lt_muted()),
+            font: ui.Font.sized(10.0, ui.FACE_REGULAR),
+            text_align: .Some(.Center),
+        }),
+        empty_box: v.style(ui.Style {}),
+        empty_text: v.style(ui.Style { color: .Some(lt_muted()), font: ui.Font.sized(13.0, ui.FACE_REGULAR) }),
+        menu: v.style(ui.Style {
+            bg: .Some(lt_raised()),
+            border_w: 1.0,
+            border: .Some(lt_border()),
+            radius: 6.0,
+            pad: ui.Insets.xy(4.0, 4.0),
+        }),
+        menu_row: v.style(ui.Style { hover_bg: .Some(lt_border()), radius: 4.0, pad: ui.Insets.xy(CELL_PAD, 0.0) }),
+        menu_text: v.style(ui.Style { color: .Some(lt_text()), font: ui.Font.sized(11.0, ui.FACE_REGULAR) }),
+    }
+}
+
+/// A header cell: it sorts on a press when its column's key is a sort.
+priv fn draw_header_cell(s: bondcore.State, width: f32, column: bondcore.Column, st: ListStyles, mut v: ui.View<bondcore.Action>) {
+    let cell_w: f32 = if column is .Name { name_width(s, width) } else { column_width(column) }
+    let active: bool = sorts(column) && bondcore.key(s.sort) == column_sort_key(column)
+    let caption: str = column_caption(column, s.sort)
+    let style: ui.StyleId = if active {
+        if column_right(column) { st.label_r_active } else { st.label_l_active }
+    } else {
+        if column_right(column) { st.label_r } else { st.label_l }
+    }
+    v.row(column_key(column), ui.Box {
+        w: .Fixed { pt: cell_w },
+        h: .Fill,
+        min_w: 0.0,
+        style: st.header_cell,
+        align: .Center,
+    }) { mut v =>
+        match header_sort(column, s.sort) {
+            .Some(next) => v.on_click(bondcore.Action.SetSort(next)),
+            .None => (),
+        }
+        v.text("label", caption, style)
+    }
+}
+
+/// The fixed header over the rows: every shown column.
+priv fn draw_header(s: bondcore.State, width: f32, columns: [bondcore.Column], st: ListStyles, mut v: ui.View<bondcore.Action>) {
+    v.row("list-header", ui.Box {
+        w: .Fill,
+        h: .Fixed { pt: HEADER_H },
+        style: st.header,
+        align: .Center,
+    }) { mut v =>
+        for i in 0..columns.len() {
+            draw_header_cell(s, width, columns[i], st, mut v)
+        }
+    }
+}
+
+/// A cell beside the Name cell: its value, right aligned when it is a number.
+priv fn draw_value_cell(s: bondcore.State, e: bondcore.Entry, column: bondcore.Column, st: ListStyles, mut v: ui.View<bondcore.Action>) needs { std.sys.Clock } {
+    let text: str = try { cell_text(s, e, column)? } catch { std.sys.IoError { .. } => "–" }
+    let dim: bool = column is .Length | .Items
+    let style: ui.StyleId = if dim { st.value_dim } else { st.value }
+    v.row(column_key(column), ui.Box {
+        w: .Fixed { pt: column_width(column) },
+        h: .Fill,
+        min_w: 0.0,
+        style: st.header_cell,
+        align: .Center,
+    }) { mut v =>
+        v.text("value", text, style)
+    }
+}
+
+/// One row: its preview or type label and name on the left, the type columns beside it, and the
+/// selection and mark highlight. A press on the name selects the row, or opens the selected one.
+/// The blank rest of the row is left for the drag box, as Fondly leaves it to the surface.
+priv fn draw_row(s: bondcore.State, width: f32, index: u64, image: Option<ui.ImageId>, columns: [bondcore.Column], st: ListStyles, mut v: ui.View<bondcore.Action>) needs { std.sys.Clock } {
+    let e: bondcore.Entry = s.entries[index]
+    let tone: RowTone = row_tone(s, index)
+    let tone_style: ui.StyleId = match tone {
+        .Selected => st.row_selected,
+        .Marked => st.row_marked,
+        .Plain => st.row_plain,
+    }
+    let side: f32 = art_side(s)
+    v.row(e.path.clone(), ui.Box {
+        w: .Fill,
+        h: .Fixed { pt: row_height(s) },
+        min_w: 0.0,
+        style: tone_style,
+    }) { mut v =>
+        let name_w: f32 = name_width(s, width)
+        v.row("name", ui.Box {
+            w: .Fixed { pt: name_w },
+            h: .Fill,
+            min_w: 0.0,
+            gap: NAME_GAP,
+            style: st.name_cell,
+            align: .Center,
+        }) { mut v =>
+            v.on_click(row_action(s, index))
+            if s.list_thumbs {
+                match image {
+                    .Some(id) => v.image(preview_key(e.path.clone()), ui.Size { w: side, h: side }, id),
+                    .None => v.text("row-icon", icon_label(e), st.icon_big),
+                }
+            } else {
+                v.text("row-icon", icon_label(e), st.icon_small)
+            }
+            v.text("row-name", e.name.clone(), st.name_text)
+        }
+        for i in 0..columns.len() {
+            let column: bondcore.Column = columns[i]
+            if !(column is .Name) {
+                draw_value_cell(s, e, column, st, mut v)
+            }
+        }
+    }
+}
+
+/// The scrolling rows: the `State.visible` window, or every entry inside a scroll when the app
+/// has not set one (so the list still scrolls before the join wires its virtual list).
+priv fn draw_body(s: bondcore.State, p: Pool, width: f32, columns: [bondcore.Column], st: ListStyles, mut v: ui.View<bondcore.Action>) needs { std.sys.Clock } {
+    let len: u64 = s.entries.len()
+    if len == 0u64 {
+        v.row("list-empty", ui.Box { w: .Fill, h: .Fill, style: st.empty_box, align: .Center, justify: .Center }) {
+            mut v =>
+            v.text("list-empty-label", "Empty folder", st.empty_text)
+        }
+        return
+    }
+    let (first, end) = visible_span(s)
+    if end > first && end - first < len {
+        v.list("list", ui.Box { w: .Fill, h: .Fill, min_w: 0.0, min_h: 0.0 }, ui.ListAt {
+            first,
+            end,
+            anchor: first,
+            top: 0.0,
+            sticky: .None,
+            count: len,
+        }) { mut v =>
+            for i in first..end {
+                let image: Option<ui.ImageId> = p.image(s.entries[i].path.clone(), preview_px(s, art_side(s)))
+                draw_row(s, width, i, image, columns, st, mut v)
+            }
+        }
+    } else {
+        v.scroll("list-scroll", ui.Box { w: .Fill, h: .Fill, min_w: 0.0, min_h: 0.0 }) { mut v =>
+            v.col("list-rows", ui.Box { w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+                for i in 0..len {
+                    let image: Option<ui.ImageId> = p.image(s.entries[i].path.clone(), preview_px(s, art_side(s)))
+                    draw_row(s, width, i, image, columns, st, mut v)
+                }
+            }
+        }
+    }
+}
+
+/// One column menu row: a tick when the column is on, and a press that toggles it.
+priv fn draw_menu_row(s: bondcore.State, column: bondcore.Column, st: ListStyles, mut v: ui.View<bondcore.Action>) {
+    v.row(column_key(column), ui.Box {
+        w: .Fill,
+        h: .Fixed { pt: MENU_ROW_H },
+        style: st.menu_row,
+        align: .Center,
+    }) { mut v =>
+        v.on_click(bondcore.Action.ToggleColumn(column))
+        v.text("label", menu_caption(s, column), st.menu_text)
+    }
+}
+
+/// The column menu the app opened, anchored at the list's top right: 0.0.22 has no placement,
+/// so it floats in a full-size stack instead of at the click point.
+priv fn draw_menu(s: bondcore.State, st: ListStyles, mut v: ui.View<bondcore.Action>) {
+    let columns: Vec<bondcore.Column> = menu_columns()
+    v.stack("col-menu-layer", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+        v.row("col-menu-anchor", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .End }, |mut v| {
+            v.col("col-menu", ui.Box {
+                w: .Fixed { pt: MENU_W },
+                h: .Hug,
+                gap: 0.0,
+                style: st.menu,
+            }) { mut v =>
+                for i in 0..columns.len() {
+                    draw_menu_row(s, columns[i], st, mut v)
+                }
+            }
+        })
+    })
+}
+
+/// The header and the rows. `State.grid_w` is the width the entries get.
+pub fn list_view(s: bondcore.State, p: Pool, mut v: ui.View<bondcore.Action>) needs { std.sys.Clock } {
+    let width: f32 = v.vp().w
+    let st: ListStyles = list_styles(mut v)
+    let columns: Vec<bondcore.Column> = shown_columns(s, width)
+    v.col("list-view", ui.Box { w: .Fill, h: .Fill, min_w: 0.0, min_h: 0.0 }, |mut v| {
+        draw_header(s, width, columns.view_of(), st, mut v)
+        draw_body(s, p, width, columns.view_of(), st, mut v)
+        if s.col_menu.is_some() {
+            draw_menu(s, st, mut v)
+        }
+    })
 }

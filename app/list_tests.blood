@@ -1,0 +1,299 @@
+/// The list's rules, ported from Fondly's `ui/list.rs` tests under their names where they carry
+/// over. Fondly checked them through a live `Runtime` and clicks; Bondly's card draws a `View`
+/// the app owns, so the same rules are checked on the pure functions the drawing uses, and
+/// `ext_label_cases` comes from `ui/tile.rs`.
+namespace bondly
+
+/// The columns every list shows before the user turns on Length or Items.
+priv fn lt_columns() -> Vec<bondcore.Column> {
+    let columns: Vec<bondcore.Column> = Vec.new()
+    columns.push(.Name)
+    columns.push(.Ext)
+    columns.push(.Modified)
+    columns.push(.Created)
+    columns.push(.Size)
+    columns
+}
+
+/// An image called `name` in `/photos`, `size` bytes long.
+priv fn lt_file(name: str, size: u64) -> bondcore.Entry {
+    bondcore.Entry {
+        path: "/photos/${name}",
+        name: name.clone(),
+        kind: .Image,
+        mtime: 1_700_000_000i64,
+        taken: 1_700_000_000i64,
+        size,
+        created: .Some(1_700_000_000i64),
+    }
+}
+
+/// A video called `name` in `/photos`.
+priv fn lt_video(name: str) -> bondcore.Entry {
+    let e: bondcore.Entry = lt_file(name, 2u64)
+    e.kind = .Video
+    e
+}
+
+/// A folder called `name` in `/photos`.
+priv fn lt_folder(name: str) -> bondcore.Entry {
+    let e: bondcore.Entry = lt_file(name, 0u64)
+    e.kind = .Folder
+    e
+}
+
+/// A list over `entries`, showing the rows in `visible`, with entry `selected` chosen.
+priv fn lt_state(move entries: Vec<bondcore.Entry>, move columns: Vec<bondcore.Column>, selected: u64, visible: (u64, u64)) -> bondcore.State {
+    bondcore.State {
+        dir: "/photos",
+        cell: 200.0,
+        cols: 3u64,
+        visible,
+        win: (800.0, 600.0),
+        view: bondcore.PhotoView { zoom: 1.0, pan: (0.0, 0.0), quarter_turns: 0 },
+        entries,
+        columns,
+        selected,
+        layout: .List,
+    }
+}
+
+/// Three photos in the default columns, rows 0..3 visible.
+priv fn lt_media() -> bondcore.State {
+    let entries: Vec<bondcore.Entry> = Vec.new()
+    entries.push(lt_file("a.jpg", 1u64))
+    entries.push(lt_file("b.png", 1u64))
+    entries.push(lt_file("c.gif", 1u64))
+    lt_state(entries, lt_columns(), 0u64, (0u64, 3u64))
+}
+
+/// Whether two column lists are the same, in the same order.
+priv fn same_columns(a: Vec<bondcore.Column>, b: Vec<bondcore.Column>) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    true
+}
+
+test "header_click_sorts_then_flips" {
+    let s: bondcore.State = lt_media()
+    s.sort = .NameAsc
+    assert header_sort(.Modified, s.sort) == .Some(.ModifiedDesc)
+    assert header_sort(.Modified, .ModifiedDesc) == .Some(.ModifiedAsc)
+    assert header_sort(.Modified, .ModifiedAsc) == .Some(.ModifiedDesc)
+    assert header_sort(.Size, .ModifiedAsc) == .Some(.SizeDesc)
+    assert header_sort(.Name, .NameAsc) == .Some(.NameDesc)
+}
+
+test "header_menu_offers_length_and_items" {
+    let menu: Vec<bondcore.Column> = menu_columns()
+    assert menu.len() == 6u64
+    assert menu.contains(.Ext) && menu.contains(.Modified) && menu.contains(.Created)
+    assert menu.contains(.Size) && menu.contains(.Length) && menu.contains(.Items)
+    assert !menu.contains(.Name)
+    let s: bondcore.State = lt_media()
+    assert menu_caption(s, .Length) == "  Length"
+    s.columns.push(.Length)
+    assert menu_caption(s, .Length) == "✓ Length"
+    assert menu_caption(s, .Items) == "  Items"
+}
+
+test "headers_line_up_with_their_columns" {
+    let s: bondcore.State = lt_media()
+    let width: f32 = 1000.0
+    let shown: Vec<bondcore.Column> = shown_columns(s, width)
+    let total: f32 = 0.0
+    for i in 0..shown.len() {
+        let column: bondcore.Column = shown[i]
+        total = total + if column is .Name { name_width(s, width) } else { column_width(column) }
+    }
+    assert std.f32.abs(total - width) < 0.01
+    let narrow: f32 = 300.0
+    assert name_width(s, 250.0) == 40.0
+}
+
+test "length_header_does_not_sort" {
+    let s: bondcore.State = lt_media()
+    assert !sorts(.Length)
+    assert !sorts(.Items)
+    assert header_sort(.Length, s.sort) == .None
+    assert header_sort(.Items, s.sort) == .None
+    assert column_caption(.Length, s.sort) == "Length"
+    assert column_caption(.Items, s.sort) == "Items"
+}
+
+test "default_columns_in_order" {
+    let s: bondcore.State = lt_media()
+    assert s.columns.len() == 5u64
+    assert same_columns(shown_columns(s, 1_100.0), lt_columns())
+    let ids: Vec<str> = Vec.new()
+    for i in 0..s.columns.len() {
+        ids.push(column_key(s.columns[i]))
+    }
+    assert ids[0u64] == "col-name"
+    assert ids[1u64] == "col-ext"
+    assert ids[2u64] == "col-modified"
+    assert ids[3u64] == "col-created"
+    assert ids[4u64] == "col-size"
+}
+
+test "narrow_lists_hide_created_then_ext" {
+    let s: bondcore.State = lt_media()
+    let wide: Vec<bondcore.Column> = shown_columns(s, 1_100.0)
+    assert wide.contains(.Created)
+    assert wide.contains(.Ext)
+    let middle: Vec<bondcore.Column> = shown_columns(s, 700.0)
+    assert !middle.contains(.Created)
+    assert middle.contains(.Ext)
+    let narrow: Vec<bondcore.Column> = shown_columns(s, 500.0)
+    assert !narrow.contains(.Ext)
+    let want: Vec<bondcore.Column> = Vec.new()
+    want.push(.Name)
+    want.push(.Modified)
+    want.push(.Size)
+    assert same_columns(narrow, want)
+}
+
+test "thumbs_off_asks_for_no_previews" {
+    let s: bondcore.State = lt_media()
+    assert s.list_thumbs
+    assert row_height(s) == ROW_THUMBS_H
+    assert art_side(s) == ROW_THUMBS_H - 8.0
+    assert preview_px(s, art_side(s)) == (ROW_THUMBS_H - 8.0) * s.scale
+    assert preview_key(s.entries[0u64].path.clone()) == "row-preview-/photos/a.jpg"
+    s.list_thumbs = false
+    assert row_height(s) == ROW_PLAIN_H
+    assert art_side(s) == ROW_PLAIN_H - 6.0
+    assert preview_px(s, art_side(s)) == 0.0
+    assert row_height(s) < ROW_THUMBS_H
+}
+
+test "marked_rows_keep_their_place" {
+    let entries: Vec<bondcore.Entry> = Vec.new()
+    entries.push(lt_file("f0.jpg", 1u64))
+    entries.push(lt_file("f1.jpg", 1u64))
+    entries.push(lt_file("f2.jpg", 1u64))
+    let s: bondcore.State = lt_state(entries, lt_columns(), 1u64, (0u64, 3u64))
+    s.marked.push("/photos/f2.jpg")
+    assert s.entries[0u64].name == "f0.jpg"
+    assert s.entries[1u64].name == "f1.jpg"
+    assert s.entries[2u64].name == "f2.jpg"
+    assert row_tone(s, 0u64) == .Plain
+    assert row_tone(s, 1u64) == .Selected
+    assert row_tone(s, 2u64) == .Marked
+    // The selected row keeps its tint even when it is marked too.
+    s.marked.push("/photos/f1.jpg")
+    assert row_tone(s, 1u64) == .Selected
+}
+
+test "five_thousand_rows_mount_fewer_than_300" {
+    let entries: Vec<bondcore.Entry> = Vec.new()
+    for i in 0..5_000u64 {
+        entries.push(lt_file("f${i}.jpg", 1u64))
+    }
+    let s: bondcore.State = lt_state(entries, lt_columns(), 0u64, (0u64, 24u64))
+    let (first, end) = visible_span(s)
+    assert first == 0u64
+    assert end == 24u64
+    assert end - first < 300u64
+    // A window past the end is clamped to the folder.
+    s.visible = (4_990u64, 6_000u64)
+    let (last_first, last_end) = visible_span(s)
+    assert last_first == 4_990u64
+    assert last_end == 5_000u64
+}
+
+test "drag_right_of_the_name_marks_rows" {
+    let entries: Vec<bondcore.Entry> = Vec.new()
+    for i in 0..6u64 {
+        entries.push(lt_file("f${i}.jpg", 1u64))
+    }
+    let s: bondcore.State = lt_state(entries, lt_columns(), 0u64, (0u64, 6u64))
+    let geo: bondcore.Geo = list_geo(s, 1_000.0)
+    assert geo.cols == 1u64
+    assert geo.rows
+    assert geo.gap == 0.0
+    assert std.f32.abs(geo.size.0 - 1_000.0) < 0.01
+    assert geo.size.1 == row_height(s)
+}
+
+test "double_click_a_row_opens_it" {
+    let entries: Vec<bondcore.Entry> = Vec.new()
+    entries.push(lt_file("f0.jpg", 1u64))
+    entries.push(lt_file("f1.jpg", 1u64))
+    let s: bondcore.State = lt_state(entries, lt_columns(), 0u64, (0u64, 2u64))
+    assert row_action(s, 1u64) == .Select(1u64)
+    assert row_action(s, 0u64) == .Open
+}
+
+test "down_moves_one_row" {
+    let s: bondcore.State = lt_media()
+    assert s.cols == 3u64
+    lay_out_list(mut s, 1_000.0)
+    assert s.cols == 1u64
+    assert s.grid_w == 1_000.0
+    // A width change under half a point is not a reflow.
+    lay_out_list(mut s, 1_000.2)
+    assert s.grid_w == 1_000.0
+    assert s.cols == 1u64
+}
+
+test "cell_text_covers_every_column" {
+    provide { std.sys.Clock.Live } {
+        let entries: Vec<bondcore.Entry> = Vec.new()
+        let photo: bondcore.Entry = lt_file("f0.JPG", 45u64 * 1_024u64 * 1_024u64)
+        let folder: bondcore.Entry = lt_folder("album")
+        entries.push(photo.clone())
+        entries.push(folder.clone())
+        let s: bondcore.State = lt_state(entries, lt_columns(), 0u64, (0u64, 2u64))
+        assert cell_text(s, photo, .Name)? == "f0.JPG"
+        assert cell_text(s, photo, .Ext)? == "jpg"
+        assert cell_text(s, photo, .Size)? == "45 MB"
+        assert cell_text(s, folder, .Size)? == ""
+        assert cell_text(s, photo, .Length)? == "–"
+        assert cell_text(s, photo, .Items)? == "–"
+        let none: bondcore.Entry = lt_file("g0.jpg", 1u64)
+        none.created = .None
+        assert cell_text(s, none, .Created)? == "–"
+        let label: str = cell_text(s, photo, .Created)?
+        assert label.len() == 16u64
+        assert label.byte(10u64) == ' '
+        assert label.byte(13u64) == ':'
+    }
+}
+
+test "detail_text_reads_length_and_items" {
+    let entries: Vec<bondcore.Entry> = Vec.new()
+    let video: bondcore.Entry = lt_video("clip.mp4")
+    let folder: bondcore.Entry = lt_folder("album")
+    let other: bondcore.Entry = lt_folder("song.mp3")
+    other.kind = .Other
+    entries.push(video.clone())
+    entries.push(folder.clone())
+    entries.push(other.clone())
+    let s: bondcore.State = lt_state(entries, lt_columns(), 0u64, (0u64, 3u64))
+    assert detail_text(s, video, .Length) == "–"
+    s.details.insert(video.path.clone(), bondcore.Detail.Length(.Some(754u32)))
+    assert detail_text(s, video, .Length) == "12:34"
+    assert detail_text(s, video, .Items) == "–"
+    s.details.insert(folder.path.clone(), bondcore.Detail.Items(.Some(3u64)))
+    assert detail_text(s, folder, .Items) == "3"
+    assert detail_text(s, folder, .Length) == "–"
+    // Read but unreadable still shows a dash.
+    s.details.insert(other.path.clone(), bondcore.Detail.Length(.None))
+    assert detail_text(s, other, .Length) == "–"
+}
+
+test "ext_label_cases" {
+    assert ext_label("a.md") == "MD"
+    assert ext_label("Makefile") == "FILE"
+    assert ext_label(".env") == "FILE"
+    assert ext_label("x.numbers") == "NUMBE"
+    assert ext_label("Photo.JPG") == "JPG"
+    assert ext_label("a.") == "FILE"
+}
