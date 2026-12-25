@@ -39,7 +39,8 @@ Goal: port all of Fondly to Blood, with zoom that never waits for a thumbnail an
 
 ## Current State
 - `/home/kevin/coding/bondly`, branch `main`. History: `30051ff` plan, `562f306` approval and briefs, `843e297` scaffold, `1e16efc` run-1 evidence, `85ab33d` README (another session), `7e80b82` contract stubs and fixtures, `2d5b640` contract evidence, this commit. `origin` is `git@github.com:Kevin-Mok/bondly.git`; push every commit.
-- Step 1 is complete: workspace, scripts, `core/types.blood`, `core/state.blood` stub, 22 card stubs with empty `_tests.blood`, `native/shim.c` with six C stubs, `scripts/fixtures`. No app, no spike, no card yet.
+- Step 1 is complete: workspace, scripts, `core/types.blood`, `core/state.blood` stub, 22 card stubs with empty `_tests.blood`, `native/shim.c` with six C stubs, `scripts/fixtures`. No app, no card yet.
+- `bc7-spike` is running since 23:23 in `.worktrees/bondly-bc7-spike` on branch `bondly-bc7-spike`, under `prompts/bondly-bc7-spike.md`. It may open a window on `DISPLAY=:1`.
 - `/mnt/usb-8tb/thumbnails` exists and is empty.
 - Environment checked at 22:12: `blood 0.0.22` in `~/.blood/bin` (not on PATH), ranger-blood `.ref/blood` at v0.0.22, Fondly `3058858`, `opendesign/deepseek-v4.1-flash-eco` in `opencode models`, `handoff-sa` on PATH.
 - Incident 1, 22:15 to 22:22: another session wrote the scaffold, `core/types.blood` and all 22 stubs in this checkout, uncommitted. Kevin stopped it and chose eco for every step. By 22:40 every file was gone, `.ref` included. Lesson: `tasks/lessons.md`.
@@ -67,6 +68,6 @@ Goal: port all of Fondly to Blood, with zoom that never waits for a thumbnail an
 - For DC6 only: bvid's quit bug, owned by session `bvid-video-player-terminal`.
 
 ## Ordered Next Actions
-1. Owner: Claude — Action: `cd /home/kevin/coding/bondly && scripts/vendor && PATH="$HOME/.blood/bin:$PATH" blood check core native app && git fetch origin && git rebase origin/main && git push` — Expected: the gate exits 0, the rebase is a no-op or fast, and `git status` shows the branch level with `origin/main` — Stop if: the gate fails or the push is rejected
-2. Owner: Claude — Action: write `prompts/bondly-bc7-spike.md` — Expected: owned files, the measured gate and a commit subject, beside the plan's step 3 table row — Stop if: the spike cannot be measured by a script
-3. Owner: Claude — Action: `cd /home/kevin/coding/bondly && handoff-sa plans/bondly.md bc7-spike` — Expected: the brief's gate (99% of 600 tiles within 16.7 ms, 8 MP/s per thread, no edge bleeding) — Stop if: BC7 is unavailable or the encoder stays under 8 MP/s per thread; revise the plan instead
+1. Owner: Claude — Action: when `bc7-spike` exits, rerun `scripts/vendor` and `PATH="$HOME/.blood/bin:$PATH" BLOOD_CC="$PWD/scripts/cc" blood check core native app` in `.worktrees/bondly-bc7-spike`, then `scripts/spike-bc7`, then read `build/spike-bc7/shot.png` with the Read tool — Expected: exit 0 with `p99_ms` ≤ 16.7, `max_ms` ≤ 33, `mp_per_s` ≥ 8, and a screenshot with clean tile edges — Stop if: the gate misses, or the branch touches files outside the brief
+2. Owner: Claude — Action: from `main` with a clean tree, `git merge --ff-only bondly-bc7-spike`, push, then record the verdict in `plans/bondly.md` Progress and `checks.md` — Expected: one fast-forward commit and a recorded go or fallback — Stop if: `git status --short` shows a file this session did not make
+3. Owner: Claude — Action: write `prompts/bondly-glide-spike.md`, make `.worktrees/bondly-glide-spike` on branch `bondly-glide-spike`, then `handoff-sa plans/bondly.md glide-spike --dir /home/kevin/coding/bondly/.worktrees/bondly-glide-spike` — Expected: no frame above 33 ms and tiles that do not jump — Stop if: the BC7 verdict chose a fallback that changes the design
