@@ -1,0 +1,361 @@
+/// `bc7-spike`: draws 600 tiles from one BC7 page layer while the tile size sweeps 96 -> 1024 pt.
+/// Prints and writes one line per frame with the work that frame's draw and present took, and
+/// checks the BC7 copy, its mips and a page's second layer in a headless window before that.
+namespace bondly.spike_bc7
+
+const DIR: str = "build/spike-bc7"
+const W_PT: f32 = 1920.0
+const H_PT: f32 = 1080.0
+const TILES: u64 = 600u64
+const TILE_COUNT: u64 = 600u64
+const FRAMES: u64 = 600u64
+const GAP: f32 = 6.0
+const MIN_PT: f32 = 96.0
+const MAX_PT: f32 = 1024.0
+const HEADER: u64 = 20u64
+const MAGIC: u32 = 1111766864u32
+const PIC_EDGE: u32 = 2048u32
+const TILE_EDGE: u32 = 128u32
+const PROBE_PT: f32 = 1024.0
+const PROBE_PAD: f32 = 256.0
+const PROBE_TILE: f32 = 512.0
+const ALT_PT: f32 = 256.0
+const BG: (u8, u8, u8) = (16u8, 18u8, 22u8)
+
+/// What a message may change: the tile size (so the sweep always asks for a new frame) and quit.
+@derive(Copy, Eq) pub enum Msg { Repaint, Quit }
+
+@derive(Copy) pub struct Spike {
+    pic: ui.ImageId
+    /// A second layer of the same BC7 page, to prove a page's layers are addressed apart.
+    alt: ui.ImageId = ui.ImageId.none()
+    tile: f32 = MIN_PT
+    quit: bool = false
+}
+
+fn u32_at(b: [u8], at: u64) -> u32 {
+    b[at].to_u32()
+        | (b[at + 1u64].to_u32() << 8u32)
+        | (b[at + 2u64].to_u32() << 16u32)
+        | (b[at + 3u64].to_u32() << 24u32)
+}
+
+fn level_bytes(dim: u32) -> u64 {
+    let blocks = (dim + 3u32) / 4u32
+    blocks.to_u64() * blocks.to_u64() * 16u64
+}
+
+/// Bytes one page's whole square chain takes, smallest level first.
+fn chain_bytes(edge: u32) -> u64 {
+    loop (dim: u32 = 4u32, total: u64 = 0u64) {
+        if dim > edge { break total }
+        continue(dim * 2u32, total + level_bytes(dim))
+    }
+}
+
+fn read_file(path: str) -> Vec<u8> needs { std.sys.Fs } {
+    try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => [] }
+}
+
+fn say(s: str) needs { std.sys.Stdio } {
+    let b = std.bytes.of_str(s)
+    try { std.sys.Stdio.write_out(b.view_of())? } catch { std.sys.IoError { .. } => {} }
+}
+
+fn style_bg(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(ui.Color.srgb(16u8, 18u8, 22u8, 1.0)) })
+}
+
+/// The timed view: `TILES` pictures sharing one BC7 image id, in as many columns as the sweep's
+/// size leaves room for. Every tile keeps its picture from 96 to 1024 pt, because the GPU mips do.
+fn draw(s: Spike, mut v: ui.View<Msg>) {
+    let st = style_bg(mut v)
+    let cols: u64 = {
+        let fit = (W_PT / (s.tile + GAP)).to_u64()
+        if fit < 1u64 { 1u64 } else { fit }
+    }
+    let rows = (TILES + cols - 1u64) / cols
+    v.col("root", ui.Box { h: .Fill, gap: GAP, style: st }) { mut v =>
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Quit)
+        for r in 0..rows {
+            v.row("r$r", ui.Box { gap: GAP }) { mut v =>
+                for c in 0..cols {
+                    if r * cols + c < TILES {
+                        v.image("t$c", ui.Size { w: s.tile, h: s.tile }, s.pic)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The picture probe: `s.pic` at a known square, over the same background, for pixel readback.
+fn draw_probe(s: Spike, mut v: ui.View<Msg>) {
+    let st = style_bg(mut v)
+    let pad = v.style(ui.Style { pad: ui.Insets.all(PROBE_PAD) })
+    v.col("probe", ui.Box { h: .Fill, w: .Fill, style: st }) { mut v =>
+        v.col("inner", ui.Box { h: .Hug, w: .Hug, style: pad }) { mut v =>
+            v.image("photo", ui.Size { w: PROBE_TILE, h: PROBE_TILE }, s.pic)
+        }
+    }
+}
+
+/// The layer probe: the page's second layer at a known square, for pixel readback.
+fn draw_alt(s: Spike, mut v: ui.View<Msg>) {
+    let st = style_bg(mut v)
+    let pad = v.style(ui.Style { pad: ui.Insets.all(PROBE_PAD) })
+    v.col("alt", ui.Box { h: .Fill, w: .Fill, style: st }) { mut v =>
+        v.col("inner", ui.Box { h: .Hug, w: .Hug, style: pad }) { mut v =>
+            v.image("layer", ui.Size { w: ALT_PT, h: ALT_PT }, s.alt)
+        }
+    }
+}
+
+fn on(mut s: Spike, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Repaint => {}
+        .Quit => { s.quit = true; cmds.quit() }
+    }
+    move cmds
+}
+
+fn diff(a: u8, b: u8) -> u8 {
+    if a >= b { a - b } else { b - a }
+}
+
+/// A read-back BGRA pixel within `tol` of an sRGB colour.
+fn near(px: [u8], at: u64, r: u8, g: u8, b: u8, tol: u8) -> bool {
+    diff(px[at], b) <= tol && diff(px[at + 1u64], g) <= tol && diff(px[at + 2u64], r) <= tol
+}
+
+fn pix(px: [u8], x: u64, y: u64, w: u64, tol: u8, rgb: (u8, u8, u8)) -> bool {
+    let at = ((y * w) + x) * 4u64
+    if at + 3u64 >= px.len() { return false }
+    near(px, at, rgb.0, rgb.1, rgb.2, tol)
+}
+
+/// Stripe `i` colours of the generated picture: saturated hues, far apart for the tolerances.
+fn stripe_rgb(i: u64) -> (u8, u8, u8) {
+    let pal: [u8; 24] = [255u8, 0u8, 0u8, 0u8, 255u8, 0u8, 0u8, 0u8, 255u8, 255u8, 255u8, 0u8,
+                         0u8, 255u8, 255u8, 255u8, 0u8, 255u8, 128u8, 128u8, 128u8, 255u8, 255u8, 255u8]
+    (pal[i * 3u64], pal[i * 3u64 + 1u64], pal[i * 3u64 + 2u64])
+}
+
+/// The colour the generator gives layer `i`: the same formula on both sides of the spike.
+fn layer_rgb(i: u64) -> (u8, u8, u8) {
+    (((i * 37u64 + 17u64) % 256u64).to_u8(), ((i * 91u64 + 33u64) % 256u64).to_u8(), ((i * 53u64 + 7u64) % 256u64).to_u8())
+}
+
+/// Reads the headless target's pixels into a fresh tall buffer.
+fn grab(sh: ui.Window, total: u64) -> Option<buf<u8>> needs { ui.WindowHost } {
+    let b: buf<u8> = std.buf.filled<u8>(total, 0u8)
+    let dst: [u8] = std.buf.slice_u8_mut(mut b, 0u64, total)
+    if sh.read_pixels(mut dst) != total { return Option<buf<u8>>.None }
+    Option<buf<u8>>.Some { value: b }
+}
+
+/// The BC7 copy checked where pixels can be read back: a mip-sampled tile keeps its stripes at
+/// level 2, the pixels just outside stay background, and the page's second layer arrives.
+fn check(edge: u32, pic: Vec<u8>, layers: Vec<u8>) -> bool needs { ui.WindowHost, std.sys.Stdio } {
+    let sh = ui.Window.open(PROBE_PT, PROBE_PT, "bondly bc7 check", .Dark, .Headless { scale: .Scale1x })
+    defer sh.close()
+    if !sh.is_open() { return false }
+    let img = sh.upload_bc7(edge, edge, edge, pic.view_of())
+    let per = chain_bytes(TILE_EDGE)
+    let lay0 = sh.upload_bc7(TILE_EDGE, TILE_EDGE, TILE_EDGE, layers.slice(0u64, per).view_of())
+    let lay1 = sh.upload_bc7(TILE_EDGE, TILE_EDGE, TILE_EDGE, layers.slice(per, per * 2u64).view_of())
+    if img.is_none() || lay0.is_none() || lay1.is_none() { return false }
+    let sz = sh.pixel_size()
+    if sz.is_empty() { return false }
+    let total = sz.byte_len()
+    let pw = sz.w.to_u64()
+    let st = Spike { pic: img, alt: lay1, tile: PROBE_TILE }
+
+    let sc = ui.Scene.open<Msg>(64u64, PROBE_PT, PROBE_PT)
+    sc.prefer(.Instant)
+    sc.input_with(mut st, .Tick { now_ns: 1000000u64 }, draw_probe, on)
+    sc.invalidate()
+    let kind = sc.step_with(st, mut sh, ui.OutlineText {}, draw_probe)
+    let _ = sh.present_offscreen(mut sc, kind, sc.wants_frame())
+    let .Some(pic_px) = grab(sh, total) else { return false }
+    let pp: [u8] = std.buf.slice_u8(pic_px, 0u64, total)
+    let x0 = PROBE_PAD.to_u64()
+    let pic_ok = pix(pp, x0, 512u64, pw, 16u8, stripe_rgb(0u64))
+        && pix(pp, x0 + 90u64, 512u64, pw, 16u8, stripe_rgb(1u64))
+        && pix(pp, x0 + 150u64, 512u64, pw, 16u8, stripe_rgb(2u64))
+        && pix(pp, x0 + 400u64, 512u64, pw, 16u8, stripe_rgb(6u64))
+        && pix(pp, x0 + 506u64, 512u64, pw, 16u8, stripe_rgb(7u64))
+        && pix(pp, x0 - 2u64, 512u64, pw, 8u8, BG)
+        && pix(pp, x0 + 514u64, 512u64, pw, 8u8, BG)
+
+    let sc2 = ui.Scene.open<Msg>(64u64, PROBE_PT, PROBE_PT)
+    sc2.prefer(.Instant)
+    sc2.input_with(mut st, .Tick { now_ns: 2000000u64 }, draw_alt, on)
+    sc2.invalidate()
+    let kind2 = sc2.step_with(st, mut sh, ui.OutlineText {}, draw_alt)
+    let _ = sh.present_offscreen(mut sc2, kind2, sc2.wants_frame())
+    let .Some(alt_px) = grab(sh, total) else { return false }
+    let ap: [u8] = std.buf.slice_u8(alt_px, 0u64, total)
+    let alt_ok = pix(ap, PROBE_PAD.to_u64() + 128u64, PROBE_PAD.to_u64() + 128u64, pw, 16u8, layer_rgb(1u64))
+        && pix(ap, PROBE_PAD.to_u64(), PROBE_PAD.to_u64(), pw, 16u8, layer_rgb(1u64))
+
+    if !pic_ok { say("spike: the picture check failed\n") }
+    if !alt_ok { say("spike: the layer check failed\n") }
+    pic_ok && alt_ok
+}
+
+fn sweep(f: u64) -> f32 {
+    let t = f.to_f32() / (FRAMES - 1u64).to_f32()
+    MIN_PT + (MAX_PT - MIN_PT) * t
+}
+
+fn line(f: u64, us: u64) -> str {
+    let s: str = "frame="
+    std.text.push_u64(mut s, f)
+    s.push(" us=")
+    std.text.push_u64(mut s, us)
+    s
+}
+
+/// Waits until the GPU has finished the frame just submitted; false when it stays busy too long.
+fn wait_fence(sh: ui.Window) -> bool needs { ui.WindowHost } {
+    let host = sh.core.host_handle()
+    if host == 0u64 { return false }
+    loop (i: u64 = 0u64) {
+        if ui.WindowHost.gpu_fence(host, 0u64) == 0u64 { break true }
+        if i >= 100000u64 { break false }
+        continue(i + 1u64)
+    }
+}
+
+/// Walks the window through the sweep for `hold_ms` of wall time, so a screenshot catches it
+/// mid-way. The surface present is paced by the display, so this phase keeps painting, not timing.
+fn show(pic: Vec<u8>, edge: u32, hold_ms: u64) -> u8 needs { ui.WindowHost, std.sys.Stdio } {
+    let sh = ui.Window.open(W_PT, H_PT, "bondly bc7 spike", .Dark, .Standard {})
+    defer sh.close()
+    if !sh.is_open() { say("spike: the window did not open\n"); return 2u8 }
+    let img = sh.upload_bc7(edge, edge, edge, pic.view_of())
+    if img.is_none() { say("spike: the bc7 picture did not upload\n"); return 3u8 }
+    let sc = ui.Scene.open<Msg>(4096u64, W_PT, H_PT)
+    sc.prefer(.Instant)
+    let text = ui.OutlineText {}
+    let ev = std.buf.filled<ui.engine.HostEvent>(64u64, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
+    let s = Spike { pic: img }
+    let start = std.perf.now_ns()
+    let f: u64 = 0u64
+    loop {
+        f += 1u64
+        s.tile = 96.0 + 200.0 * ((f % 40u64).to_f32() / 40.0)
+        sc.input_with(mut s, .Tick { now_ns: f * 16666667u64 }, draw, on)
+        if !sc.wants_frame() { sc.invalidate() }
+        let kind = sc.step_with(s, mut sh, text, draw)
+        if !(kind is ui.engine.FrameKind.Idle) {
+            let _ = sh.present(mut sc, kind, sc.wants_frame())
+        }
+        let open = {
+            let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0u64, 64u64)
+            sh.poll_inputs_with(0u64, mut into, mut sc, mut s, text, draw, on)
+        }
+        if !open || s.quit || (std.perf.now_ns() - start) / 1000000u64 >= hold_ms { break }
+    }
+    0u8
+}
+
+/// Times the sweep on a headless target, where a frame really ends when the GPU is done instead of
+/// when an off power-saving display hands back a swapchain image. A frame's work is the monotonic
+/// span from its tick and draw to the GPU finishing that frame.
+fn timed(pic: Vec<u8>, edge: u32, tile: Vec<u8>) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let sh = ui.Window.open(W_PT, H_PT, "bondly bc7 timed", .Dark, .Headless { scale: .Scale1x })
+    defer sh.close()
+    if !sh.is_open() { say("spike: the headless target did not open\n"); return 2u8 }
+    let img = sh.upload_bc7(edge, edge, edge, pic.view_of())
+    if img.is_none() { say("spike: the bc7 picture did not upload\n"); return 3u8 }
+    let per = chain_bytes(TILE_EDGE)
+    let ids: Vec<ui.ImageId> = Vec.with_capacity<ui.ImageId>(TILE_COUNT)
+    let failed: u64 = 0u64
+    for i in 0..TILE_COUNT {
+        let lo = HEADER + i * per
+        let hi = lo + per
+        let chunk = tile.slice(lo, hi)
+        let id = sh.upload_bc7(TILE_EDGE, TILE_EDGE, TILE_EDGE, chunk.view_of())
+        if id.is_none() {
+            failed += 1u64
+            if failed <= 3u64 { say("spike: layer $i did not upload\n") }
+        }
+        ids.push(id)
+    }
+    say("spike: tiles=${TILE_COUNT} uploaded=${TILE_COUNT - failed} layers=${TILE_COUNT}\n")
+    if failed > 0u64 { return 4u8 }
+
+    let sc = ui.Scene.open<Msg>(4096u64, W_PT, H_PT)
+    sc.prefer(.Instant)
+    let text = ui.OutlineText {}
+    let ev = std.buf.filled<ui.engine.HostEvent>(64u64, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
+    let lines: Vec<str> = Vec.with_capacity<str>(FRAMES)
+    let s = Spike { pic: img }
+    for f in 0..FRAMES {
+        s.tile = sweep(f)
+        let t0 = std.perf.now_ns()
+        sc.input_with(mut s, .Tick { now_ns: f * 16666667u64 }, draw, on)
+        if !sc.wants_frame() { sc.invalidate() }
+        let kind = sc.step_with(s, mut sh, text, draw)
+        if !(kind is ui.engine.FrameKind.Idle) {
+            let _ = sh.present_offscreen(mut sc, kind, sc.wants_frame())
+        }
+        let _ = wait_fence(sh)
+        let us = (std.perf.now_ns() - t0) / 1000u64
+        let ln = line(f, us)
+        say("$ln\n")
+        lines.push(ln)
+        // One sweep takes about ten seconds whether the GPU keeps up or not.
+        if us < 16000u64 {
+            let rest = ((16000u64 - us) / 1000u64).to_i64()
+            if rest > 0i64 { std.time.sleep(std.time.millis(rest)) }
+        }
+        let open = {
+            let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0u64, 64u64)
+            sh.poll_inputs_with(0u64, mut into, mut sc, mut s, text, draw, on)
+        }
+        if !open || s.quit { break }
+    }
+    let body: str = ""
+    for ln in lines { body.push(ln); body.push("\n") }
+    try { std.sys.write_text("$DIR/frames.txt", body)? } catch { std.sys.IoError { .. } => { say("spike: frames.txt did not write\n") } }
+    say("spike: frames=${lines.len()}\n")
+    0u8
+}
+
+fn run() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let pic = read_file("$DIR/pic.bc7")
+    let tile = read_file("$DIR/tiles.bc7")
+    if pic.len() <= HEADER || tile.len() <= HEADER {
+        say("spike: run scripts/spike-bc7 to generate $DIR first\n")
+        return 5u8
+    }
+    let pb = pic.view_of()
+    let tb = tile.view_of()
+    if u32_at(pb, 0u64) != MAGIC || u32_at(tb, 0u64) != MAGIC {
+        say("spike: $DIR holds no bc7 page file\n")
+        return 5u8
+    }
+    let edge = u32_at(pb, 4u64)
+    let layers = u32_at(tb, 16u64).to_u64()
+    say("spike: pic edge=$edge bytes=${pic.len()} layers=$layers\n")
+    if layers != TILE_COUNT {
+        say("spike: tiles.bc7 holds $layers layers, not ${TILE_COUNT}\n")
+        return 5u8
+    }
+    let pic_chain = pic.slice(HEADER, pic.len())
+    if !check(edge, pic_chain, tile.slice(HEADER, HEADER + chain_bytes(TILE_EDGE) * 2u64)) {
+        say("spike: the headless BC7 check failed\n")
+        return 6u8
+    }
+    say("spike: headless check ok\n")
+    let shown = show(pic_chain, edge, 6000u64)
+    if shown != 0u8 { return shown }
+    timed(pic_chain, edge, tile.slice(0u64, tile.len()))
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { ui.WindowHost } { run() }
+}

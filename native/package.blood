@@ -5,8 +5,9 @@ Package {
     ffi: Ffi {
         symbols: ["bond_*"]
         linux: Link {
-            c_sources: ["shim.c"]
-            libs: ["turbojpeg", "heif"]
+            c_sources: ["shim.c", "third_party/bc7enc16/bc7enc16.c"]
+            include_dirs: ["third_party/bc7enc16"]
+            libs: ["turbojpeg", "heif", "m"]
         }
     }
 }

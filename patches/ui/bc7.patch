@@ -1,0 +1,419 @@
+--- a/pkg/ui/linux/wgpu_linux.c
++++ b/pkg/ui/linux/wgpu_linux.c
+@@ -49,9 +49,15 @@
+ #define MAX_GLYPHS      32768u
+ #define MAX_CLIPS       16384u
+ _Static_assert(MAX_CLIPS == UI_CLIP_CAP, "MAX_CLIPS must match ui_clips.h UI_CLIP_CAP");
+-#define MAX_IMAGE_INSTS 1024u
+-// Image ids are 1..MAX_IMAGES; 0 names none.
+-#define MAX_IMAGES      256u
++#define MAX_IMAGE_INSTS 4096u
++// Image ids are 1..MAX_IMAGES; 0 names none. Pages of BC7 copies hold many layers each, so
++// thousands of pictures share a few textures (Bondly draws up to 8,192 small tiles).
++#define MAX_IMAGES      4096u
++
++// BC7 copy pages: one square mipmapped texture array per page edge, so every layer of a page
++// holds a picture and its whole mip chain. Levels stop at 4 px, where a block is one 4x4 cell.
++#define MAX_PAGES       64u
++#define PAGE_LAYERS_MAX 256u
+ 
+ // One uploaded image: its texture and the bind group image_fs reads it through. Releasing them
+ // while a submitted frame still reads them is safe: wgpu keeps a resource alive for its work.
+@@ -59,8 +65,23 @@
+     WGPUTexture     tex;
+     WGPUTextureView view;
+     WGPUBindGroup   group;
++    // The BC7 page and layer this image reads, or page -1 for a plain RGBA texture it owns.
++    int32_t         page;
++    uint32_t        layer;
+ } Image;
+ 
++// A page of BC7 layers: one square array texture at `edge`, its mip chain, and which layers an
++// image holds. Layer views are per image; the page texture lives while any layer is in use.
++typedef struct {
++    WGPUTexture     tex;
++    uint32_t        edge;
++    uint32_t        layers;
++    uint32_t        mips;
++    uint32_t        refs;
++    uint8_t         in_use[PAGE_LAYERS_MAX];
++} ImagePage;
++
++
+ // Refcounted device-lost latch shared by UiGpu and async wait states (DeviceWait, MapWait) whose
+ // WGPUDevice or WGPUBuffer can outlive UiGpu and still hold a cloned ErrorSink. wgpu-native v29
+ // invokes deviceLostCallbackInfo 0..N times while any handle is live and never on normal drop, so
+@@ -120,6 +141,8 @@
+     WGPUSampler         linear;
+     WGPUBindGroup       frame_bg;
+     Image               images[MAX_IMAGES + UI_MAX_EXTERNAL];
++    // The BC7 copy pages and the layer each image reads (see image_index and upload_bc7).
++    ImagePage           pages[MAX_PAGES];
+     // Headless: the offscreen target every frame draws into and save_png reads.
+     WGPUTexture         target_tex;
+     WGPUTextureView     target_view;
+@@ -476,7 +499,18 @@
+     cfg.viewFormatCount = g->view_fmt != g->surface_fmt ? 1 : 0;
+     cfg.viewFormats = &g->view_fmt;
+     cfg.alphaMode = g->alpha_mode;
+-    cfg.presentMode = WGPUPresentMode_Fifo;
++    // Zoom drops a frame instead of waiting for one: mailbox presents the newest frame as soon
++    // as the device is free, and Fifo only where the surface cannot. Timing Fifo would measure
++    // the vblank, not the work.
++    WGPUSurfaceCapabilities caps = WGPU_SURFACE_CAPABILITIES_INIT;
++    bool mailbox = false;
++    if (wgpuSurfaceGetCapabilities(g->surface, g->adapter, &caps) == WGPUStatus_Success) {
++        for (size_t i = 0; i < caps.presentModeCount; i++) {
++            if (caps.presentModes[i] == WGPUPresentMode_Mailbox) mailbox = true;
++        }
++        wgpuSurfaceCapabilitiesFreeMembers(caps);
++    }
++    cfg.presentMode = mailbox ? WGPUPresentMode_Mailbox : WGPUPresentMode_Fifo;
+     wgpuSurfaceConfigure(g->surface, &cfg);
+     g->px_w = pw; g->px_h = ph;
+     g->surface_ok = true;
+@@ -697,6 +731,7 @@
+     sd.magFilter = WGPUFilterMode_Nearest; sd.minFilter = WGPUFilterMode_Nearest;
+     g->nearest = wgpuDeviceCreateSampler(g->device, &sd);
+     sd.magFilter = WGPUFilterMode_Linear; sd.minFilter = WGPUFilterMode_Linear;
++    sd.mipmapFilter = WGPUFilterMode_Linear;
+     g->linear = wgpuDeviceCreateSampler(g->device, &sd);
+     if (!g->atlas_view || !g->nearest || !g->linear) return false;
+ 
+@@ -819,6 +854,13 @@
+     dw->lost = device_lost_retain(g->device_lost);
+     WGPUDeviceDescriptor ddesc = WGPU_DEVICE_DESCRIPTOR_INIT;
+     ddesc.requiredLimits = &want;
++    // BC7 copies are compressed textures; the device needs the feature the adapter advertises.
++    WGPUFeatureName want_features[1];
++    if (wgpuAdapterHasFeature(g->adapter, WGPUFeatureName_TextureCompressionBC)) {
++        want_features[0] = WGPUFeatureName_TextureCompressionBC;
++        ddesc.requiredFeatureCount = 1;
++        ddesc.requiredFeatures = want_features;
++    }
+     ddesc.deviceLostCallbackInfo.mode = WGPUCallbackMode_AllowSpontaneous;
+     ddesc.deviceLostCallbackInfo.callback = on_device_lost;
+     ddesc.deviceLostCallbackInfo.userdata1 = g->device_lost;
+@@ -905,6 +947,27 @@
+     memset(im, 0, sizeof(*im));
+ }
+ 
++// Frees a page once its last layer goes: the array texture is the page's, not an image's.
++static void release_page(ImagePage *p) {
++    if (p->tex) wgpuTextureRelease(p->tex);
++    memset(p, 0, sizeof(*p));
++}
++
++static void forget_page_layer(UiGpu *g, Image *im) {
++    if (!im->group || im->page < 0 || (uint32_t)im->page >= MAX_PAGES) return;
++    ImagePage *p = &g->pages[im->page];
++    if (!p->tex || im->layer >= p->layers || !p->in_use[im->layer]) return;
++    p->in_use[im->layer] = 0u;
++    if (p->refs > 0u) p->refs--;
++    if (p->refs == 0u) release_page(p);
++}
++
++static void free_image(UiGpu *g, Image *im) {
++    forget_page_layer(g, im);
++    drop_image(im);
++}
++
++
+ // External slots are disjoint from persistent still images, including auto allocation.
+ static uint32_t image_index(uint32_t id) {
+     uint32_t slot = id & ~UI_IMAGE_EXTERNAL;
+@@ -958,7 +1021,7 @@
+     if (image == 0) {
+         slot = MAX_IMAGES;
+         for (uint32_t i = 0; i < MAX_IMAGES; i++) {
+-            if (!g->images[i].tex) { slot = i; break; }
++            if (!g->images[i].tex && !g->images[i].group) { slot = i; break; }
+         }
+         if (slot == MAX_IMAGES) return 0;
+     } else {
+@@ -972,7 +1035,7 @@
+     td.format = WGPUTextureFormat_RGBA8UnormSrgb;
+     bool failed = false;
+     push_scopes(g);
+-    Image im = { .tex = wgpuDeviceCreateTexture(g->device, &td) };
++    Image im = { .tex = wgpuDeviceCreateTexture(g->device, &td), .page = -1 };
+     im.view = im.tex ? wgpuTextureCreateView(im.tex, NULL) : NULL;
+     WGPUBindGroupEntry be[2];
+     memset(be, 0, sizeof(be));
+@@ -990,7 +1053,149 @@
+ 
+ void ui_gpu_release_image(UiGpu *g, uint32_t image) {
+     uint32_t slot = image_index(image);
+-    if (g && slot != UINT32_MAX) drop_image(&g->images[slot]);
++    if (g && slot != UINT32_MAX) free_image(g, &g->images[slot]);
++}
++
++// Layers per BC7 page edge, and the page's mip count: levels stop at 4 px, where one 4x4 block
++// holds the whole level. Both match the plan's memory table (256, 64, 32 and 4 layers).
++static uint32_t bc7_page_layers(uint32_t edge) {
++    return edge == 128u ? 256u : edge == 512u ? 64u : edge == 1024u ? 32u : 4u;
++}
++
++static uint32_t bc7_page_mips(uint32_t edge) {
++    uint32_t mips = 0;
++    for (uint32_t dim = edge; dim >= 4u; dim >>= 1) mips++;
++    return mips;
++}
++
++// Bytes one level of a square BC7 chain takes: one 16-byte block per 4x4 texels.
++static uint64_t bc7_level_bytes(uint32_t dim) {
++    uint64_t blocks = (dim + 3u) / 4u;
++    return blocks * blocks * 16u;
++}
++
++// Total bytes of a page's whole chain in the order copies store them: smallest level first.
++static uint64_t bc7_chain_bytes(uint32_t edge) {
++    uint64_t total = 0;
++    for (uint32_t dim = 4u; dim <= edge; dim <<= 1) total += bc7_level_bytes(dim);
++    return total;
++}
++
++// Copies a page's chain, smallest level first, into the matching mip levels. One padded staging
++// buffer per level, one submit for the whole chain.
++static bool fill_bc7_chain(UiGpu *g, WGPUTexture tex, uint32_t edge, uint32_t mips, uint32_t layer, const uint8_t *data) {
++    WGPUCommandEncoder enc = create_encoder_checked(g);
++    if (!enc) return false;
++    bool failed = false;
++    push_scopes(g);
++    uint64_t off = 0;
++    for (uint32_t i = 0; i < mips && !failed; i++) {
++        uint32_t dim = 4u << i;
++        uint32_t blocks = (dim + 3u) / 4u, rows = blocks;
++        size_t row = (size_t)blocks * 16u;
++        uint32_t bpr = copy_row_bytes((uint32_t)row);
++        uint8_t *mapped;
++        WGPUBuffer staging = make_staging(g, (uint64_t)bpr * rows, &mapped);
++        if (!staging) { failed = true; break; }
++        for (uint32_t r = 0; r < rows; r++) memcpy(mapped + (size_t)r * bpr, data + off + (size_t)r * row, row);
++        wgpuBufferUnmap(staging);
++        WGPUTexelCopyBufferInfo src = WGPU_TEXEL_COPY_BUFFER_INFO_INIT;
++        src.buffer = staging;
++        src.layout.bytesPerRow = bpr;
++        src.layout.rowsPerImage = rows;
++        WGPUTexelCopyTextureInfo dst = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
++        dst.texture = tex;
++        dst.mipLevel = (mips - 1u) - i;
++        dst.origin.z = layer;
++        WGPUExtent3D ext = { dim, dim, 1 };
++        wgpuCommandEncoderCopyBufferToTexture(enc, &src, &dst, &ext);
++        wgpuBufferRelease(staging);
++        off += bc7_level_bytes(dim);
++    }
++    WGPUCommandBuffer cb = (failed || is_device_lost(g)) ? NULL : wgpuCommandEncoderFinish(enc, NULL);
++    wgpuCommandEncoderRelease(enc);
++    pop_scopes(g, &failed);
++    bool ok = cb && !failed && !is_device_lost(g);
++    if (ok) wgpuQueueSubmit(g->queue, 1, &cb);
++    if (cb) wgpuCommandBufferRelease(cb);
++    return ok;
++}
++
++// Uploads one BC7 page layer: a picture's whole square mip chain, smallest level first, into a
++// free layer of the page whose edge it names. `w` and `h` bound the picture inside the page; the
++// image id keeps the page and layer behind it, so drawing code only sees an ImageId.
++uint32_t ui_gpu_upload_bc7(UiGpu *g, uint32_t image, uint32_t edge, const uint8_t *data, uint64_t len, uint32_t w, uint32_t h) {
++    if (!g || !g->device || is_device_lost(g) || !data || w == 0u || h == 0u) return 0;
++    if (edge != 128u && edge != 512u && edge != 1024u && edge != 2048u) return 0;
++    if (edge > g->max_dim || w > edge || h > edge) return 0;
++    uint32_t mips = bc7_page_mips(edge), layers = bc7_page_layers(edge);
++    if (len < bc7_chain_bytes(edge)) return 0;
++    uint32_t slot;
++    if (image == 0u) {
++        slot = MAX_IMAGES;
++        for (uint32_t i = 0; i < MAX_IMAGES; i++) {
++            if (!g->images[i].tex && !g->images[i].group) { slot = i; break; }
++        }
++        if (slot == MAX_IMAGES) return 0;
++    } else {
++        slot = image_index(image);
++        if (slot == UINT32_MAX) return 0;
++    }
++    // A page with this edge and a free layer, else a fresh one.
++    int32_t pi = -1;
++    for (uint32_t i = 0; i < MAX_PAGES && pi < 0; i++) {
++        ImagePage *p = &g->pages[i];
++        if (p->tex && p->edge == edge && p->refs < p->layers) pi = (int32_t)i;
++    }
++    if (pi < 0) {
++        for (uint32_t i = 0; i < MAX_PAGES && pi < 0; i++) {
++            if (!g->pages[i].tex) pi = (int32_t)i;
++        }
++        if (pi < 0) return 0;
++        WGPUTextureDescriptor td = WGPU_TEXTURE_DESCRIPTOR_INIT;
++        td.usage = WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopyDst;
++        td.size = (WGPUExtent3D){ edge, edge, layers };
++        td.format = WGPUTextureFormat_BC7RGBAUnormSrgb;
++        td.mipLevelCount = mips;
++        ImagePage *p = &g->pages[pi];
++        memset(p, 0, sizeof(*p));
++        p->tex = wgpuDeviceCreateTexture(g->device, &td);
++        if (!p->tex) { memset(p, 0, sizeof(*p)); return 0; }
++        p->edge = edge;
++        p->layers = layers;
++        p->mips = mips;
++    }
++    ImagePage *page = &g->pages[pi];
++    uint32_t layer = page->layers;
++    for (uint32_t i = 0; i < page->layers; i++) {
++        if (!page->in_use[i]) { layer = i; break; }
++    }
++    if (layer == page->layers) return 0;
++    bool failed = false;
++    push_scopes(g);
++    Image im = { .page = pi, .layer = layer };
++    WGPUTextureViewDescriptor vd = WGPU_TEXTURE_VIEW_DESCRIPTOR_INIT;
++    vd.format = WGPUTextureFormat_BC7RGBAUnormSrgb;
++    vd.dimension = WGPUTextureViewDimension_2D;
++    vd.mipLevelCount = page->mips;
++    vd.baseArrayLayer = layer;
++    vd.arrayLayerCount = 1;
++    im.view = wgpuTextureCreateView(page->tex, &vd);
++    WGPUBindGroupEntry be[2];
++    memset(be, 0, sizeof(be));
++    be[0].binding = 0; be[0].textureView = im.view;
++    be[1].binding = 1; be[1].sampler = g->linear;
++    WGPUBindGroupDescriptor bgd = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
++    bgd.layout = g->image_bgl; bgd.entryCount = 2; bgd.entries = be;
++    im.group = im.view ? wgpuDeviceCreateBindGroup(g->device, &bgd) : NULL;
++    pop_scopes(g, &failed);
++    if (failed || !im.view || !im.group) { drop_image(&im); return 0; }
++    if (!fill_bc7_chain(g, page->tex, edge, mips, layer, data)) { drop_image(&im); return 0; }
++    page->in_use[layer] = 1u;
++    page->refs++;
++    free_image(g, &g->images[slot]);
++    g->images[slot] = im;
++    return image ? image : slot + 1u;
+ }
+ 
+ // Draws 'count' image instances from 'first', one draw per run of instances naming the same image;
+@@ -1937,7 +2142,8 @@
+     // The swapchain is the device's and the queue's: unconfigure it before either is released, or
+     // wgpu destroys a surface that still points at them.
+     if (g->surface && g->surface_configured) wgpuSurfaceUnconfigure(g->surface);
+-    for (uint32_t i = 0; i < MAX_IMAGES + UI_MAX_EXTERNAL; i++) drop_image(&g->images[i]);
++    for (uint32_t i = 0; i < MAX_IMAGES + UI_MAX_EXTERNAL; i++) free_image(g, &g->images[i]);
++    for (uint32_t i = 0; i < MAX_PAGES; i++) if (g->pages[i].tex) release_page(&g->pages[i]);
+ #if UI_LINUX_MEASURE_DIRECT_HB
+     ui_measure_forget_text(g->text);
+ #endif
+--- a/pkg/ui/linux/ui_linux.h
++++ b/pkg/ui/linux/ui_linux.h
+@@ -103,6 +103,7 @@
+ uint64_t blood_linux_toggle_fullscreen(uint64_t host);
+ uint64_t blood_linux_font(uint64_t host, uint64_t face, const uint8_t *spec, uint64_t spec_len, uint64_t weight);
+ uint64_t blood_linux_image(uint64_t host, uint64_t image, const uint8_t *rgba, uint64_t rgba_len, uint64_t w, uint64_t h);
++uint64_t blood_linux_image_bc7(uint64_t host, uint64_t image, uint64_t edge, const uint8_t *data, uint64_t data_len, uint64_t w, uint64_t h);
+ uint64_t blood_linux_image_release(uint64_t host, uint64_t image);
+ uint64_t blood_linux_screenshot(uint64_t host, const uint8_t *path, uint64_t path_len);
+ uint64_t blood_linux_read_pixels(uint64_t host, uint8_t *dst, uint64_t dst_cap);
+@@ -239,6 +240,8 @@
+ void     ui_gpu_set_icon_run_prefix(UiGpu *g, uint32_t count);
+ bool     ui_gpu_register_face(UiGpu *g, uint32_t face, const uint8_t *spec, uint64_t spec_len, uint32_t weight);
+ uint32_t ui_gpu_upload_image(UiGpu *g, uint32_t image, const uint8_t *rgba, uint64_t len, uint32_t w, uint32_t h);
++// Uploads a BC7 page layer: the picture's whole square mip chain, smallest level first.
++uint32_t ui_gpu_upload_bc7(UiGpu *g, uint32_t image, uint32_t edge, const uint8_t *data, uint64_t len, uint32_t w, uint32_t h);
+ void     ui_gpu_release_image(UiGpu *g, uint32_t image);
+ // Headless only: the last frame as an 8-bit straight-alpha sRGB PNG.
+ UiText  *ui_gpu_text(UiGpu *g);
+--- a/pkg/ui/linux/shell_linux.c
++++ b/pkg/ui/linux/shell_linux.c
+@@ -1770,6 +1770,12 @@
+     return ui_gpu_upload_image(s->gpu, (uint32_t)image, rgba, rgba_len, (uint32_t)w, (uint32_t)h);
+ }
+ 
++uint64_t blood_linux_image_bc7(uint64_t host, uint64_t image, uint64_t edge, const uint8_t *data, uint64_t data_len, uint64_t w, uint64_t h) {
++    BORROW_SHELL(s, host);
++    if (!s || !s->gpu || image > UINT32_MAX || edge > UINT32_MAX || w > UINT32_MAX || h > UINT32_MAX) return 0;
++    return ui_gpu_upload_bc7(s->gpu, (uint32_t)image, (uint32_t)edge, data, data_len, (uint32_t)w, (uint32_t)h);
++}
++
+ uint64_t blood_linux_image_release(uint64_t host, uint64_t image) {
+     BORROW_SHELL(s, host);
+     if (!s || !s->gpu || image == 0 || image > UINT32_MAX) return 0;
+@@ -2210,6 +2216,9 @@
+     return blood_linux_image(host, image, rgba, rgba_len, w, h);
+ }
+ uint64_t blood_ui_image_release(uint64_t host, uint64_t image) { return blood_linux_image_release(host, image); }
++uint64_t blood_ui_image_bc7(uint64_t host, uint64_t image, uint64_t edge, const uint8_t *data, uint64_t data_len, uint64_t w, uint64_t h) {
++    return blood_linux_image_bc7(host, image, edge, data, data_len, w, h);
++}
+ uint64_t blood_ui_screenshot(uint64_t host, const uint8_t *path, uint64_t path_len) {
+     return blood_linux_screenshot(host, path, path_len);
+ }
+@@ -2498,6 +2507,12 @@
+     return 0;
+ }
+ 
++uint64_t blood_linux_image_bc7(uint64_t host, uint64_t image, uint64_t edge, const uint8_t *data, uint64_t data_len, uint64_t w, uint64_t h) {
++    (void)host; (void)image; (void)edge; (void)data; (void)data_len; (void)w; (void)h;
++    errno = ENOSYS;
++    return 0;
++}
++
+ uint64_t blood_linux_image_release(uint64_t host, uint64_t image) {
+     (void)host; (void)image;
+     errno = ENOSYS;
+@@ -2614,6 +2629,9 @@
+     return blood_linux_image(host, image, rgba, rgba_len, w, h);
+ }
+ uint64_t blood_ui_image_release(uint64_t host, uint64_t image) { return blood_linux_image_release(host, image); }
++uint64_t blood_ui_image_bc7(uint64_t host, uint64_t image, uint64_t edge, const uint8_t *data, uint64_t data_len, uint64_t w, uint64_t h) {
++    return blood_linux_image_bc7(host, image, edge, data, data_len, w, h);
++}
+ uint64_t blood_ui_screenshot(uint64_t host, const uint8_t *path, uint64_t path_len) {
+     return blood_linux_screenshot(host, path, path_len);
+ }
+--- a/pkg/ui/linux/shaders.wgsl.inc
++++ b/pkg/ui/linux/shaders.wgsl.inc
+@@ -784,7 +784,17 @@
+     } else if (clipped(m.clip, in.pt)) {
+         discard;
+     }
+-    let c = textureSampleLevel(image_tex, image_samp, in.uv, 0.0);
++    // Pick the mip by the uv footprint each screen pixel covers, then sample half a texel inside
++    // the picture at that mip, so a filtered tap never reads a neighbouring block or layer's data.
++    let base = vec2<f32>(textureDimensions(image_tex, 0));
++    let foot = max(length(dpdx(in.uv) * base), length(dpdy(in.uv) * base));
++    let top = f32(textureNumLevels(image_tex) - 1u);
++    let level = clamp(ceil(log2(max(foot, 1.0))), 0.0, top);
++    let dims = vec2<f32>(textureDimensions(image_tex, i32(level)));
++    // Plain single-level pictures keep their old exact uv; only mipmapped copies inset.
++    let inset = select(vec2<f32>(0.0), 0.5 / dims, top > 0.0);
++    let uv = clamp(in.uv, m.uv.xy + inset, m.uv.zw - inset);
++    let c = textureSampleLevel(image_tex, image_samp, uv, level);
+     let out_col = vec4<f32>(c.rgb * c.a, c.a) * f16x4(m.tint) * clip_cov;
+     if (out_col.a <= 0.0005) { discard; }
+     return out_col;
+--- a/pkg/ui/host/abi.blood
++++ b/pkg/ui/host/abi.blood
+@@ -468,6 +468,7 @@
+     /// slot `face` at `size_pt`; returns how many it wrote, zero when the host has no metrics.
+     fn font_metrics(host: u64, size_pt: f32, face: u64, mut out: [f32]) -> u64 = "blood_ui_font_metrics"
+     fn image(host: u64, id: u64, rgba: [u8], w: u64, h: u64) -> u64 = "blood_ui_image"
++    fn image_bc7(host: u64, id: u64, edge: u64, data: [u8], w: u64, h: u64) -> u64 = "blood_ui_image_bc7"
+     fn release_image(host: u64, id: u64) -> u64 = "blood_ui_image_release"
+     fn screenshot(host: u64, path: [u8]) -> u64 = "blood_ui_screenshot"
+     fn read_pixels(host: u64, mut dst: [u8]) -> u64 = "blood_ui_read_pixels"
+--- a/pkg/ui/window/shell.blood
++++ b/pkg/ui/window/shell.blood
+@@ -953,6 +953,15 @@
+     let _ = ui.WindowHost.release_image(host, id.raw.to_u64())
+ }
+ 
++/// Uploads a BC7 page layer: `data` holds the picture's whole square mip chain for page `edge`,
++/// smallest level first, one 16-byte block per 4x4 texels. `width` and `height` are the picture's
++/// size inside the square page; its mip-complete copy then zooms without uploading anything.
++pub fn Window.upload_bc7(mut sh: ui.Window, edge: u32, width: u32, height: u32, data: [u8]) -> ui.ImageId needs { ui.WindowHost } {
++    let host = sh.core.host_handle()
++    if host == 0 || data.len == 0 { return ui.ImageId.none() }
++    ui.ImageId { raw: ui.WindowHost.image_bc7(host, 0u64, edge.to_u64(), data, width.to_u64(), height.to_u64()).to_u32() }
++}
++
+ /// Captures the latest presented or offscreen-rendered frame to `path` as a PNG.
+ pub fn Window.screenshot(sh: ui.Window, path: str) -> bool needs { ui.WindowHost } {
+     if sh.core.host_handle() == 0u64 || path.len == 0u64 { return false }

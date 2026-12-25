@@ -1,0 +1,218 @@
+#!/usr/bin/env bash
+# bc7-spike: builds the BC7 picture and page layers, the spike app, and one run that writes
+# build/spike-bc7/frames.txt and build/spike-bc7/shot.png, then prints one summary line.
+set -euo pipefail
+case "${1:-}" in -h|--help) echo "usage: scripts/spike-bc7   (writes build/spike-bc7 and prints frames=N p99_ms=X max_ms=Y mp_per_s=Z)"; exit 0 ;; '') ;; *) echo "error: unknown option $1" >&2; exit 2 ;; esac
+cd "$(dirname "$0")/.."
+out=build/spike-bc7
+mkdir -p "$out"
+export PATH="$HOME/.blood/bin:$PATH" BLOOD_CC="${BLOOD_CC:-$PWD/scripts/cc}"
+
+# 1. The fixture generator: one 2048 square striped picture and 600 128-page layers, both BC7
+#    with their whole mip chain, plus a single-thread speed measurement on 2.8 MP.
+cat > "$out/gen.c" <<'C'
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+int32_t bond_bc7(const uint8_t *rgba, size_t n, uint32_t w, uint32_t h, uint8_t *out, size_t cap);
+#define MAGIC 0x42443750u
+#define PIC_EDGE 2048u
+#define TILE_EDGE 128u
+#define TILE_LAYERS 600u
+
+static uint32_t mips_of(uint32_t edge) { uint32_t m = 0; for (uint32_t d = edge; d >= 4u; d >>= 1) m++; return m; }
+static size_t level_bytes(uint32_t dim) { size_t b = (dim + 3u) / 4u; return b * b * 16u; }
+
+/* Box filter: every destination texel is the mean of its 2x2 source texels. dim must be even. */
+static void halve(const uint8_t *src, uint8_t *dst, uint32_t dim) {
+    uint32_t h = dim / 2u;
+    for (uint32_t y = 0; y < h; y++) {
+        for (uint32_t x = 0; x < h; x++) {
+            for (uint32_t c = 0; c < 4u; c++) {
+                uint32_t a = src[(((size_t)(y * 2u) * dim) + x * 2u) * 4u + c];
+                uint32_t b = src[(((size_t)(y * 2u) * dim) + x * 2u + 1u) * 4u + c];
+                uint32_t d = src[(((size_t)(y * 2u + 1u) * dim) + x * 2u) * 4u + c];
+                uint32_t e = src[(((size_t)(y * 2u + 1u) * dim) + x * 2u + 1u) * 4u + c];
+                dst[((size_t)y * h + x) * 4u + c] = (uint8_t)((a + b + d + e + 2u) / 4u);
+            }
+        }
+    }
+}
+
+/* Encodes `rgba`'s chain and appends it smallest level first, exactly as bond_bc7 lays it out. */
+static int write_chain(FILE *f, uint8_t *rgba, uint8_t *scratch, uint32_t edge, uint32_t *sum) {
+    uint32_t mips = mips_of(edge);
+    uint8_t *enc[16];
+    size_t lens[16];
+    uint32_t dims[16];
+    memset(enc, 0, sizeof enc);
+    uint32_t dim = edge;
+    for (uint32_t k = 0; k < mips; k++) {
+        dims[k] = dim;
+        lens[k] = level_bytes(dim);
+        enc[k] = malloc(lens[k]);
+        if (!enc[k]) return -1;
+        if (bond_bc7(rgba, (size_t)dim * dim * 4u, dim, dim, enc[k], lens[k]) != 0) return -2;
+        if (k + 1u < mips) {
+            halve(rgba, scratch, dim);
+            dim /= 2u;
+            memcpy(rgba, scratch, (size_t)dim * dim * 4u);
+        }
+    }
+    for (uint32_t k = mips; k > 0u; k--) {
+        size_t n = lens[k - 1u];
+        if (fwrite(enc[k - 1u], 1u, n, f) != n) return -3;
+        *sum += (uint32_t)n;
+        free(enc[k - 1u]);
+    }
+    return 0;
+}
+
+static void head(FILE *f, uint32_t edge, uint32_t w, uint32_t h, uint32_t layers) {
+    uint32_t v[5] = { MAGIC, edge, w, h, layers };
+    fwrite(v, sizeof v, 1u, f);
+}
+
+int main(int argc, char **argv) {
+    if (argc != 2) { fprintf(stderr, "usage: gen OUTDIR\n"); return 2; }
+    /* The picture: 8 vertical stripes of 256 px, saturated colours far apart. */
+    uint32_t edge = PIC_EDGE, n = edge * edge;
+    uint8_t *rgba = malloc((size_t)n * 4u), *scratch = malloc((size_t)n * 4u);
+    if (!rgba || !scratch) return 3;
+    static const uint8_t pal[8][3] = {
+        {255, 0, 0}, {0, 255, 0}, {0, 0, 255}, {255, 255, 0},
+        {0, 255, 255}, {255, 0, 255}, {128, 128, 128}, {255, 255, 255},
+    };
+    for (uint32_t y = 0; y < edge; y++) {
+        for (uint32_t x = 0; x < edge; x++) {
+            const uint8_t *c = pal[x / 256u];
+            size_t i = ((size_t)y * edge + x) * 4u;
+            rgba[i + 0u] = c[0]; rgba[i + 1u] = c[1]; rgba[i + 2u] = c[2]; rgba[i + 3u] = 255u;
+        }
+    }
+    char path[4096];
+    snprintf(path, sizeof path, "%s/pic.bc7", argv[1]);
+    FILE *f = fopen(path, "wb");
+    if (!f) { fprintf(stderr, "gen: cannot write %s\n", path); return 4; }
+    head(f, edge, edge, edge, 1u);
+    uint32_t sum = 0;
+    if (write_chain(f, rgba, scratch, edge, &sum) != 0) { fprintf(stderr, "gen: pic encode failed\n"); return 5; }
+    fclose(f);
+    fprintf(stderr, "gen: pic edge=%u bytes=%u\n", edge, sum);
+
+
+    /* 600 layers, each a flat colour from the formula the app checks. */
+    snprintf(path, sizeof path, "%s/tiles.bc7", argv[1]);
+    f = fopen(path, "wb");
+    if (!f) { fprintf(stderr, "gen: cannot write %s\n", path); return 4; }
+    head(f, TILE_EDGE, TILE_EDGE, TILE_EDGE, TILE_LAYERS);
+    uint8_t *trgba = malloc((size_t)TILE_EDGE * TILE_EDGE * 4u);
+    uint8_t *tscratch = malloc((size_t)TILE_EDGE * TILE_EDGE * 4u);
+    if (!trgba || !tscratch) return 3;
+    sum = 0;
+    for (uint32_t i = 0; i < TILE_LAYERS; i++) {
+        uint8_t r = (uint8_t)((i * 37u + 17u) % 256u), g = (uint8_t)((i * 91u + 33u) % 256u), b = (uint8_t)((i * 53u + 7u) % 256u);
+        for (size_t p = 0; p < (size_t)TILE_EDGE * TILE_EDGE; p++) {
+            trgba[p * 4u + 0u] = r; trgba[p * 4u + 1u] = g; trgba[p * 4u + 2u] = b; trgba[p * 4u + 3u] = 255u;
+        }
+        if (write_chain(f, trgba, tscratch, TILE_EDGE, &sum) != 0) { fprintf(stderr, "gen: tile encode failed\n"); return 5; }
+    }
+    fclose(f);
+    fprintf(stderr, "gen: tiles layers=%u bytes=%u\n", TILE_LAYERS, sum);
+    free(trgba); free(tscratch);
+
+    /* The plan's speed check: 2.8 MP, one thread, the same bond_bc7 the app and the copies use. */
+    uint32_t bw = 2048u, bh = 1365u;
+    uint8_t *bench = malloc((size_t)bw * bh * 4u);
+    uint8_t *benc = malloc(((size_t)(bw + 3u) / 4u) * ((bh + 3u) / 4u) * 16u);
+    if (!bench || !benc) return 3;
+    for (uint32_t y = 0; y < bh; y++) {
+        for (uint32_t x = 0; x < bw; x++) {
+            size_t i = ((size_t)y * bw + x) * 4u;
+            bench[i + 0u] = (uint8_t)((x / 7u) * 31u + (y / 5u) * 9u);
+            bench[i + 1u] = (uint8_t)((x / 3u) * 11u + (y / 11u) * 47u);
+            bench[i + 2u] = (uint8_t)(((x ^ y) & 63u) * 4u);
+            bench[i + 3u] = 255u;
+        }
+    }
+    struct timespec a, b;
+    clock_gettime(CLOCK_MONOTONIC, &a);
+    if (bond_bc7(bench, (size_t)bw * bh * 4u, bw, bh, benc, ((size_t)(bw + 3u) / 4u) * ((bh + 3u) / 4u) * 16u) != 0) return 6;
+    clock_gettime(CLOCK_MONOTONIC, &b);
+    double ms = (double)(b.tv_sec - a.tv_sec) * 1000.0 + (double)(b.tv_nsec - a.tv_nsec) / 1e6;
+    double mp = (double)bw * (double)bh / 1e6;
+    printf("mp_per_s=%.2f\n", mp / (ms / 1000.0));
+    return 0;
+}
+C
+
+"$BLOOD_CC" -O2 -I native/third_party/bc7enc16 native/shim.c native/third_party/bc7enc16/bc7enc16.c "$out/gen.c" -lturbojpeg -lheif -lm -o "$out/gen"
+"$out/gen" "$out" > "$out/mp.txt"
+mp=$(awk -F= '/^mp_per_s=/{print $2}' "$out/mp.txt")
+[ -n "$mp" ] || { echo "error: the generator printed no mp_per_s" >&2; exit 1; }
+
+# 2. The spike app.
+blood build bondly.spike_bc7.main -o "$out/spike-bc7"
+
+# 3. One live run on :1, falling back to a dedicated Xvfb only when :1 cannot open a window.
+display=:1
+xvfb_pid=""
+if ! xdpyinfo -display :1 >/dev/null 2>&1; then
+    display=:99
+    Xvfb :99 -screen 0 3840x2160x24 >/dev/null 2>&1 &
+    xvfb_pid=$!
+    trap 'if [ -n "$xvfb_pid" ]; then kill "$xvfb_pid" 2>/dev/null || true; fi' EXIT
+    sleep 1
+    echo "display=:99 (Xvfb; :1 could not open a window)" >&2
+else
+    echo "display=:1" >&2
+fi
+rm -f "$out/frames.txt" "$out/shot.png" "$out/app.log"
+DISPLAY=$display "$out/spike-bc7" > "$out/app.log" 2>&1 &
+pid=$!
+# The app paints its live window for a few seconds; wait for it, then capture that window.
+found=""
+for _ in $(seq 1 120); do
+    if DISPLAY=$display xdotool search --name "bondly bc7 spike" >/dev/null 2>&1; then found=1; break; fi
+    sleep 0.2
+done
+if [ -n "$found" ]; then
+    wid=$(DISPLAY=$display xdotool search --name "bondly bc7 spike" | head -1)
+    # A Vulkan swapchain's pixels are not in the window's X pixmap, so capture the composited
+    # screen after raising the window and crop to its geometry.
+    DISPLAY=$display xdotool windowraise "$wid" >/dev/null 2>&1 || true
+    DISPLAY=$display xdotool windowactivate --sync "$wid" >/dev/null 2>&1 || true
+    sleep 1
+    geom=$(DISPLAY=$display xwininfo -id "$wid" 2>/dev/null || true)
+    wx=$(sed -n 's/^  Absolute upper-left X:  //p' <<<"$geom")
+    wy=$(sed -n 's/^  Absolute upper-left Y:  //p' <<<"$geom")
+    ww=$(sed -n 's/^  Width: //p' <<<"$geom")
+    wh=$(sed -n 's/^  Height: //p' <<<"$geom")
+    if [ -n "$ww" ] && [ -n "$wh" ]; then
+        DISPLAY=$display import -window root "$out/full.png" 2>/dev/null || true
+        convert "$out/full.png" -crop "${ww}x${wh}+${wx:-0}+${wy:-0}" +repage "$out/shot.png" 2>/dev/null || mv "$out/full.png" "$out/shot.png"
+    else
+        DISPLAY=$display import -window root "$out/shot.png" 2>/dev/null || true
+    fi
+fi
+rc=0
+wait "$pid" || rc=$?
+[ "$rc" -eq 0 ] || { echo "error: the spike app exited $rc" >&2; tail -20 "$out/app.log" >&2; exit 1; }
+
+[ -s "$out/frames.txt" ] || { echo "error: the spike app wrote no frames.txt" >&2; exit 1; }
+
+# 4. The summary from the app's own lines, and the gate.
+frames=$(wc -l < "$out/frames.txt")
+p99=$(awk -F' us=' '{print $2}' "$out/frames.txt" | sort -n | awk -v n="$frames" 'NR==int((n*99+99)/100){print; exit}')
+max=$(awk -F' us=' '{print $2}' "$out/frames.txt" | sort -n | tail -1)
+p99_ms=$(awk -v v="$p99" 'BEGIN{printf "%.2f", v/1000}')
+max_ms=$(awk -v v="$max" 'BEGIN{printf "%.2f", v/1000}')
+echo "frames=$frames p99_ms=$p99_ms max_ms=$max_ms mp_per_s=$mp"
+awk -v p="$p99_ms" -v m="$max_ms" -v s="$mp" -v n="$frames" 'BEGIN{ exit (n == 600 && p <= 16.7 && m <= 33.0 && s >= 8.0) ? 0 : 1 }' || {
+    echo "error: the gate failed (need 600 frames, p99 <= 16.7, max <= 33, mp_per_s >= 8)" >&2
+    exit 1
+}
+[ -s "$out/shot.png" ] || { echo "error: no screenshot at $out/shot.png" >&2; exit 1; }
