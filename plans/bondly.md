@@ -202,7 +202,7 @@ Kevin's choice at about 22:15: one eco worker does each step, one at a time. The
 
 4. **`host-patches`**: mouse buttons, `Xft.dpi` scale, file drag-out (the window id came with `video-spike`). One patch file each, each with a check run in `xvfb-run`.
 5. **Launch the worker cards**, then review and merge each.
-6. **Join**: `core/state.blood`, `native/build.blood`, `app/{main,app,loader,grid,viewer,video,scenes,bench}.blood`. These hold the speed-critical behaviour, so Claude writes them.
+6. **Join**: `core/state.blood`, `native/build.blood`, `native/shim.c` (the five decode, halve runs `bootstrap-contract` left stubbed; added 2026-12-25 after the first join card found them), `native/package.blood` (`-O2`, because bc7enc16's `params_init` is a C99 `inline` nothing else defines), `app/{main,app,loader,grid,viewer,video,scenes,bench}.blood`. These hold the speed-critical behaviour, so Claude writes them. One eco card at a time in `.worktrees/bondly-join-build`; see `docs/postmortem/2026-12-25-join-build-shim-stub.md`.
 7. **`install`**: `scripts/install [--uninstall] [--portal]`, `packaging/bondly.desktop`. `fondly-portal` already accepts `FONDLY_BIN`, so it can run `bondly --pick` unchanged.
 
 ## Worker cards
