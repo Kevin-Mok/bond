@@ -10,6 +10,13 @@ const H_PT: f32 = 720.0
 /// The plan's controls bar height, in points.
 const BAR_PT: f32 = 44.0
 const BAR_HIDE_MS: u64 = 2000u64
+/// A full screen request that leaves the window's size alone for this long was dropped: retry it.
+const FULL_SETTLE_MS: u64 = 1000u64
+/// How many times a dropped request is repeated before the run logs it as stalled.
+const FULL_RETRIES: u64 = 3u64
+/// The script can deliver one key twice while it checks the log; a second toggle inside this
+/// window is ignored, because two toggles would put the window back where it started.
+const FULL_DEBOUNCE_MS: u64 = 2500u64
 const FRAME_NS: u64 = 16666667u64
 /// The halfway picture's size: a stand-in for Fondly's instant first picture.
 const HALF_W: u64 = 480u64
@@ -52,13 +59,43 @@ const SEEK_BG: (u8, u8, u8) = (96u8, 102u8, 116u8)
     dur_ms: u64 = 0u64
     /// Set by `Msg.Full`; the loop asks the window to toggle and logs it.
     toggle_host: bool = false
+    /// The loop's clock when full screen was last asked for, and the window's size at that
+    /// moment. A request that leaves the size alone is retried, up to `FULL_RETRIES` times.
+    req_ms: u64 = 0u64
+    req_w: u32 = 0u32
+    req_h: u32 = 0u32
+    /// Toggles sent since the last accepted `Msg.Full`.
+    tries: u64 = 0u64
+    /// Toggles dropped inside `FULL_DEBOUNCE_MS`, counted until the loop logs them.
+    ignored: u64 = 0u64
     quit: bool = false
 }
+
+/// What a frame does about a full screen request whose window has not changed size yet.
+/// `.Applied` is the size change that proves the window manager took the request.
+@derive(Copy, Eq) pub enum FullStep { Idle, Applied, Wait, Retry, Stalled }
 
 /// The bar's rule: shown unless full screen, then hidden two seconds after it starts.
 pub fn bar_shown(full: bool, now_ms: u64, hide_at_ms: u64) -> bool {
     if !full { return true }
     hide_at_ms == 0u64 || now_ms < hide_at_ms
+}
+
+/// A request is settled by one second without a size change, then retried `FULL_RETRIES` times,
+/// then reported as stalled. Full screen is applied in about 170 ms on this machine, so a second
+/// of silence means the window manager never took the request.
+pub fn full_step(req_ms: u64, now_ms: u64, moved: bool, tries: u64) -> FullStep {
+    if req_ms == 0u64 { return .Idle }
+    if moved { return .Applied }
+    if now_ms < req_ms + FULL_SETTLE_MS { return .Wait }
+    if tries < FULL_RETRIES { return .Retry }
+    .Stalled
+}
+
+/// True while a toggle must be ignored: one key press can reach the app twice within a couple of
+/// seconds, and a second toggle would cancel the full screen the run is measuring.
+pub fn full_debounced(last_ms: u64, now_ms: u64) -> bool {
+    last_ms != 0u64 && now_ms < last_ms + FULL_DEBOUNCE_MS
 }
 
 /// The video's pixel height: the window's, less the controls bar while it is shown.
@@ -188,9 +225,17 @@ fn draw(s: Spike, mut v: ui.View<Msg>) {
 fn on(mut s: Spike, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     match msg {
         .Full => {
-            s.full = !s.full
-            s.hide_at_ms = if s.full { s.now_ms + BAR_HIDE_MS } else { 0u64 }
-            s.toggle_host = true
+            // The script can send one key twice while it waits for the log, and two toggles
+            // would cancel each other. The loop logs every ignored press.
+            if full_debounced(s.req_ms, s.now_ms) {
+                s.ignored += 1u64
+            } else {
+                s.full = !s.full
+                s.hide_at_ms = if s.full { s.now_ms + BAR_HIDE_MS } else { 0u64 }
+                s.toggle_host = true
+                s.req_ms = s.now_ms
+                s.tries = 0u64
+            }
         }
         .Quit => { s.quit = true; cmds.quit() }
     }
@@ -295,6 +340,9 @@ fn lock_dir() -> str needs { std.sys.Env } {
 fn run() -> u8 needs { ui.WindowHost, bondnative.BondSys, bvnative.XSys, bvnative.MpvSys, bvnative.LockSys, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env, std.Unsafe } {
     let clip = "$DIR/clip.mp4"
     let seconds: u64 = 30u64
+    // A test hook for the retry path: swallow the first N full screen requests, so a run can
+    // prove that a lost request is sent again after a second instead of only being logged.
+    let drop: u64 = 0u64
     let args = std.os.args()
     let i: u64 = 0u64
     while i < args.len() {
@@ -302,6 +350,10 @@ fn run() -> u8 needs { ui.WindowHost, bondnative.BondSys, bvnative.XSys, bvnativ
         if a == "--clip" && i + 1u64 < args.len() { clip = args[i + 1u64].clone(); i += 1u64 }
         if a == "--seconds" && i + 1u64 < args.len() {
             seconds = (try { std.text.parse_u64(args[i + 1u64])? } catch { std.Malformed { .. } => 30u64, std.Overflow { .. } => 30u64 })
+            i += 1u64
+        }
+        if a == "--drop-full" && i + 1u64 < args.len() {
+            drop = (try { std.text.parse_u64(args[i + 1u64])? } catch { std.Malformed { .. } => 0u64, std.Overflow { .. } => 0u64 })
             i += 1u64
         }
         i += 1u64
@@ -419,7 +471,10 @@ fn run() -> u8 needs { ui.WindowHost, bondnative.BondSys, bvnative.XSys, bvnativ
         }
         st.pos_ms = pos_ms(p)
         st.dur_ms = dur_ms(p)
-        match bondnative.x11_size(xid) {
+        // The window's size from the X server, read once per frame: a full screen request shows
+        // up here, and the video's height follows it.
+        let size = bondnative.x11_size(xid)
+        match size {
             .Some(p2) => {
                 let (sw, sh2) = p2
                 st.vw = sw
@@ -452,20 +507,78 @@ fn run() -> u8 needs { ui.WindowHost, bondnative.BondSys, bvnative.XSys, bvnativ
             }
             live
         }
-        // Ask the native host to toggle full screen, then resize the video into its new place.
+        // Ask the native host for full screen. The bar's own deadline is set at the same moment
+        // and never waits for the window to resize.
         if st.toggle_host {
-            sh.fullscreen()
+            // `--drop-full` swallows this request on purpose; the retry below then re-sends it.
+            if drop > 0u64 {
+                drop -= 1u64
+                say("full-drop t=$t\n")
+            } else {
+                sh.fullscreen()
+            }
             st.toggle_host = false
+            match size {
+                .Some(p2) => {
+                    let (rw, rh) = p2
+                    st.req_w = rw
+                    st.req_h = rh
+                }
+                .None => {
+                    st.req_w = 0u32
+                    st.req_h = 0u32
+                }
+            }
             say("full t=$t on=${on_off(st.full)}\n")
+            say("full-req t=$t win=${st.req_w}x${st.req_h} hide_at=${st.hide_at_ms} tries=${st.tries}\n")
+        }
+        if st.ignored > 0u64 {
+            say("full-ignored t=$t n=${st.ignored}\n")
+            st.ignored = 0u64
+        }
+        // A request the window manager dropped leaves the window at its old size; retry the
+        // toggle after a second, so a lost request cannot strand the run short of full screen.
+        match size {
+            .Some(p2) => {
+                let (cw, ch2) = p2
+                let moved = st.req_ms != 0u64 && (cw != st.req_w || ch2 != st.req_h)
+                let waited = if st.req_ms == 0u64 { 0u64 } else { t - st.req_ms }
+                match full_step(st.req_ms, t, moved, st.tries) {
+                    .Idle => {}
+                    .Applied => {
+                        say("full-apply t=$t ms=$waited win=${cw}x${ch2}\n")
+                        st.req_ms = 0u64
+                    }
+                    .Wait => {}
+                    .Retry => {
+                        st.tries += 1u64
+                        st.req_ms = t
+                        st.req_w = cw
+                        st.req_h = ch2
+                        if drop > 0u64 {
+                            drop -= 1u64
+                            say("full-drop t=$t\n")
+                        } else {
+                            sh.fullscreen()
+                        }
+                        say("full-retry t=$t n=${st.tries} win=${cw}x${ch2}\n")
+                    }
+                    .Stalled => {
+                        say("full-stalled t=$t n=${st.tries} win=${cw}x${ch2}\n")
+                        st.req_ms = 0u64
+                    }
+                }
+            }
+            .None => {}
         }
         let bar = bar_shown(st.full, t, st.hide_at_ms)
         if bar != last_bar {
             say("bar t=$t on=${on_off(bar)}\n")
             last_bar = bar
         }
-        match bondnative.x11_size(xid) {
-            .Some(win_size) => {
-                let (bw, bh) = win_size
+        match size {
+            .Some(p2) => {
+                let (bw, bh) = p2
                 let vh = video_h(bh, bar)
                 if bw != last_w || vh != last_h {
                     video_resize(screen, win, bw, vh)

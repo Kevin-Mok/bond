@@ -3,14 +3,21 @@
 # screen once after 10 s, sample a shot about every second, record the GPU's memory before,
 # during and after, and print one summary line. Exit 0 only when the spike's gate holds.
 set -uo pipefail
+drop_n=""
 case "${1:-}" in
 -h | --help)
-    echo "usage: scripts/spike-video   (writes build/spike-video and prints one line)"
+    echo "usage: scripts/spike-video [--drop-full N]   (writes build/spike-video and prints one line)"
     echo "prints: seconds=30 shots=N blank=0 keys=K bars=ok gpu_mb=A/B/C"
+    echo "detail: loaded_ms full_t bar_gone_t geom_heights bar_shots full_apply_ms full_retries"
     echo "gate: blank=0, keys >= 3, the bar present before full screen and gone 2 s after, the video area resized, shot.png written"
+    echo "--drop-full N swallows the first N full screen requests, to prove the retry path"
     exit 0
     ;;
 '') ;;
+--drop-full)
+    [ $# -eq 2 ] && [[ $2 =~ ^[0-9]+$ ]] || { echo "error: --drop-full needs a count" >&2; exit 2; }
+    drop_n=$2
+    ;;
 *)
     echo "error: unknown option $1" >&2
     exit 2
@@ -39,7 +46,9 @@ gpu_before=$(gpu)
 [ -n "$gpu_before" ] || fail "nvidia-smi gave no memory figure"
 
 rm -rf "$out"/shots/* "$out"/shot.png "$out"/bar.png "$out"/app.log
-DISPLAY=$display "$out/spike-video" --clip "$out/clip.mp4" --seconds 30 >"$out/app.log" 2>&1 &
+run_args=(--clip "$out/clip.mp4" --seconds 30)
+[ -n "$drop_n" ] && run_args+=(--drop-full "$drop_n")
+DISPLAY=$display "$out/spike-video" "${run_args[@]}" >"$out/app.log" 2>&1 &
 pid=$!
 # Anything still running when the script stops leaves a fullscreen window behind; close it.
 cleanup() { [ -n "${pid:-}" ] && kill "$pid" 2>/dev/null || true; }
@@ -160,16 +169,22 @@ while :; do
             echo "warning: shot $n looks blank (spread ${spread:-none})" >&2
         fi
         # The bar's own pixels: a dark band below a bright video area means the controls are
-        # there; a band as bright as the video means the video covers its place.
+        # there; a band as bright as the video means the video covers its place. The app's own
+        # `bar t=... on=` line says which of the two this sample belongs to, so a dark video
+        # frame can never pass for a hidden bar.
         vmean=$(convert "$f" -crop "${ww:-1}x${vh}+0+0" +repage -colorspace gray -format '%[fx:mean]' info: 2>/dev/null)
         bmean=$(convert "$f" -crop "${ww:-1}x44+0+${vh}" +repage -colorspace gray -format '%[fx:mean]' info: 2>/dev/null)
         ratio=$(awk -v b="${bmean:-0}" -v v="${vmean:-0}" 'BEGIN{ if (v < 0.01) v = 0.01; printf "%.3f", b / v }')
+        bar_log=$(sed -n -E 's/^bar t=[0-9]+ on=([0-9]+)$/\1/p' "$out/app.log" 2>/dev/null | tail -1)
         bar_kind=other
-        awk -v r="$ratio" 'BEGIN{ exit !(r < 0.6) }' && bar_kind=present
-        awk -v r="$ratio" 'BEGIN{ exit !(r > 0.85) }' && bar_kind=gone
-        [ "$bar_kind" = present ] && bar_px=$(( ${bar_px:-0} + 1 ))
-        [ "$bar_kind" = gone ] && bar_px_gone=$(( ${bar_px_gone:-0} + 1 ))
-        echo "$n $now_ms ${ww}x${wh} $ratio $bar_kind" >> "$out/shots.txt"
+        if awk -v v="${vmean:-0}" 'BEGIN{ exit !(v > 0.15) }'; then
+            if [ "${bar_log:-}" = 1 ]; then
+                awk -v r="$ratio" 'BEGIN{ exit !(r < 0.6) }' && { bar_kind=present; bar_px=$(( ${bar_px:-0} + 1 )); }
+            elif [ "${bar_log:-}" = 0 ]; then
+                awk -v r="$ratio" 'BEGIN{ exit !(r > 0.85) }' && { bar_kind=gone; bar_px_gone=$(( ${bar_px_gone:-0} + 1 )); }
+            fi
+        fi
+        echo "$n $now_ms ${ww}x${wh} $ratio $bar_kind ${bar_log:-none}" >> "$out/shots.txt"
         # One windowed shot with the controls bar, and one full screen shot, for human review.
         [ "$n" -eq 7 ] && cp "$f" "$out/bar.png" 2>/dev/null || true
         [ "$n" -eq 20 ] && cp "$f" "$out/shot.png" 2>/dev/null || true
@@ -211,6 +226,12 @@ sleep 1
 gpu_after=$(gpu)
 loaded=$(sed -n -E 's/^loaded t=([0-9]+)$/\1/p' "$out/app.log" | head -1)
 child=$(sed -n -E 's/^child t=[0-9]+ id=([0-9]+)$/\1/p' "$out/app.log" | head -1)
+# The full screen path's own evidence: when the window actually took the request, and how many
+# times a dropped request had to be repeated.
+full_apply=$(sed -n -E 's/^full-apply t=([0-9]+).*/\1/p' "$out/app.log" | head -1)
+full_retries=$(grep -c '^full-retry ' "$out/app.log" 2>/dev/null || true)
+full_stalled=$(grep -c '^full-stalled ' "$out/app.log" 2>/dev/null || true)
+full_ignored=$(grep -c '^full-ignored ' "$out/app.log" 2>/dev/null || true)
 
 bars=bad
 if [ "${bar_on_before:-0}" -eq 1 ] && [ -n "${full_t:-}" ] && [ -n "${gone_t:-}" ] \
@@ -218,7 +239,12 @@ if [ "${bar_on_before:-0}" -eq 1 ] && [ -n "${full_t:-}" ] && [ -n "${gone_t:-}"
     bars=ok
 fi
 say "seconds=30 shots=$shots blank=$blank keys=$keys bars=$bars gpu_mb=${gpu_before}/${gpu_during:-none}/${gpu_after}"
-say "loaded_ms=${loaded:-none} full_t=${full_t:-none} bar_gone_t=${gone_t:-none} geom_lines=${geom_n:-0} geom_heights=${geom_h:-0} mpv_child=${child:-none} close=$close bar_shots=${bar_px:-0}/${bar_px_gone:-0}" >&2
+say "loaded_ms=${loaded:-none} full_t=${full_t:-none} bar_gone_t=${gone_t:-none} geom_lines=${geom_n:-0} geom_heights=${geom_h:-0} mpv_child=${child:-none} close=$close bar_shots=${bar_px:-0}/${bar_px_gone:-0} full_apply_ms=${full_apply:-none} full_retries=${full_retries:-0} full_stalled=${full_stalled:-0} full_ignored=${full_ignored:-0}" >&2
+# A failed bar gate names the step that stalled: the request, its apply, or the 2 s timer.
+if [ "$bars" != ok ]; then
+    echo "--- full screen and bar lines from the app log ---" >&2
+    grep -E '^(full|bar t=|geom t=)' "$out/app.log" 2>/dev/null >&2 || true
+fi
 
 # 8. The gate.
 bad=0

@@ -46,6 +46,28 @@ test "a geometry line names the size, the bar and the full screen state" {
     assert bondly.spike_video.geom_line(10_500u64, bondly.spike_video.Shape { w: 3840u32, h: 2160u32, bar: false, full: true }) == "geom t=10500 w=3840 h=2160 bar=0 full=1"
 }
 
+test "a full screen request retries after a second without a size change, then stalls" {
+    assert bondly.spike_video.full_step(0u64, 5_000u64, false, 0u64) is bondly.spike_video.FullStep.Idle
+    assert bondly.spike_video.full_step(10_000u64, 10_100u64, true, 0u64) is bondly.spike_video.FullStep.Applied
+    assert bondly.spike_video.full_step(10_000u64, 10_999u64, false, 0u64) is bondly.spike_video.FullStep.Wait
+    assert bondly.spike_video.full_step(10_000u64, 11_000u64, false, 0u64) is bondly.spike_video.FullStep.Retry
+    assert bondly.spike_video.full_step(10_000u64, 11_000u64, false, 1u64) is bondly.spike_video.FullStep.Retry
+    assert bondly.spike_video.full_step(10_000u64, 11_000u64, false, 3u64) is bondly.spike_video.FullStep.Stalled
+    assert bondly.spike_video.full_step(10_000u64, 11_500u64, true, 3u64) is bondly.spike_video.FullStep.Applied
+}
+
+test "a second toggle inside the debounce is ignored" {
+    assert !bondly.spike_video.full_debounced(0u64, 10_000u64)
+    assert bondly.spike_video.full_debounced(10_000u64, 10_000u64)
+    assert bondly.spike_video.full_debounced(10_000u64, 12_499u64)
+    assert !bondly.spike_video.full_debounced(10_000u64, 12_500u64)
+}
+
+test "the bar hides on its own clock, whether or not the window resized" {
+    assert bondly.spike_video.full_step(10_000u64, 13_000u64, false, 3u64) is bondly.spike_video.FullStep.Stalled
+    assert !bondly.spike_video.bar_shown(true, 13_000u64, 12_000u64)
+}
+
 test "a key line names the key, its time and its modifiers" {
     assert bondly.spike_video.key_line(500u64, 102i64, 0u64) == "key t=500 a=102 mods=0"
     assert bondly.spike_video.key_line(10_000u64, 65507i64, 4u64) == "key t=10000 a=65507 mods=4"
