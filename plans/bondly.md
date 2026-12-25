@@ -381,7 +381,7 @@ No command in this plan has run yet in `bondly`, because the folder is empty. Th
 
 ## Progress
 
-- [ ] 1 `bootstrap`, `bootstrap-contract`
+- [x] 1 `bootstrap`, `bootstrap-contract`
 - [ ] 2 `bvid-contract`
 - [ ] 3 `bc7-spike`, `glide-spike`, `video-spike`
 - [ ] 4 `host-patches`

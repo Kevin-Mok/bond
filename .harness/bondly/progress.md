@@ -36,22 +36,26 @@ Goal: port all of Fondly to Blood, with zoom that never waits for a thumbnail an
 - Skill admission gate for `.agents/skills/blood-tui` and `AGENTS.md`: PASS. `vetted-skills.md` has no `blood-tui` entry; ranger-blood and bvid carry the same project skill. Value 4, uniqueness 2, score about 6.6 (cost about 152), description opens with its trigger. Not recorded in linux-config: `docs/skill-admissions.md` there is machine-generated and that checkout holds other sessions' uncommitted work.
 
 ## Current State
-- `/home/kevin/coding/bondly`, branch `main`, no remote. It holds the scaffold from run 1 (`843e297`: workspace, scripts, `core/types.blood`), the plan, the prompts, this file and `checks.md`. No stubs, fixtures or app yet.
-- Kevin declined the approval prompt at about 21:30 on 2026-12-24, asked for a handoff, then approved the plan here at about 22:15.
+- `/home/kevin/coding/bondly`, branch `main`, one commit ahead of `origin/main`. History: `30051ff` plan, `562f306` approval and briefs, `843e297` scaffold, `1e16efc` run-1 evidence, `85ab33d` foreign README commit, `7e80b82` contract stubs and fixtures.
+- Step 1 is complete: workspace, scripts, `core/types.blood`, `core/state.blood` stub, 22 card stubs with empty `_tests.blood`, `native/shim.c` with six C stubs, `scripts/fixtures`. No app, no spike, no card yet.
+- A remote `origin` (`git@github.com:Kevin-Mok/bondly.git`) exists and `85ab33d` was pushed at 23:04:34. The plan says local commits only and asks before pushing. Kevin's answer is pending (asked at 23:13).
 - `/mnt/usb-8tb/thumbnails` exists and is empty.
 - Environment checked at 22:12: `blood 0.0.22` in `~/.blood/bin` (not on PATH), ranger-blood `.ref/blood` at v0.0.22, Fondly `3058858`, `opendesign/deepseek-v4.1-flash-eco` in `opencode models`, `handoff-sa` on PATH.
-- Incident, 22:15 to 22:22: another session wrote the scaffold, `core/types.blood` and all 22 stubs in this checkout, uncommitted. Its process was not identified. Kevin stopped it and chose eco for every step. By 22:40 every file was gone, `.ref` included, and the checkout held only the two briefs. Eco starts step 1 from scratch. Lesson: `tasks/lessons.md`.
+- Incident 1, 22:15 to 22:22: another session wrote the scaffold, `core/types.blood` and all 22 stubs in this checkout, uncommitted. Its process was not identified. Kevin stopped it and chose eco for every step. By 22:40 every file was gone, `.ref` included, and the checkout held only the two briefs. Lesson: `tasks/lessons.md`.
+- Incident 2, 22:55:31 and 23:04:34: a foreign commit `85ab33d` (README only, 42+/12-) landed during run 2, then `origin` and a push of `85ab33d` appeared. The eco worker's log holds no push, remote add or `gh` command. Every commit is authored with Kevin's Git identity, so authorship tells nothing. A session titled "Bondly card bootstrap" was last active at 23:05.
 
 ## Evidence and Failed Attempts
 - DC1 — met — `git ls-files --error-unmatch plans/bondly.md prompts/bondly-card.md` → both listed — commit `30051ff`
-- DC2 — met — Kevin chose "Approved, start now" and "Eco worker, one at a time" in the approval question, about 22:15 — commit that adds `prompts/bondly-bootstrap.md`
-- Step 1 run 1 `bootstrap` — PASS — one attempt. The orchestrator reran the gate at 22:52: `scripts/vendor` exit 0; `PATH="$HOME/.blood/bin:$PATH" BLOOD_CC="$PWD/scripts/cc" blood check` exit 0, `ok: check`; `scripts/check core/types.blood 1` exit 0, `PASS core/types.blood 1 tests`; `scripts/card nosuchcard` exit 2. `git show --stat HEAD`: 28 files, 974 insertions, nothing outside the brief plus three files the gate needs (`core/types_tests.blood`, `native/shim.blood`, `app/main.blood`). Contract types checked against `types.rs`: `Kind`, `Screen`, `SortKey`, `Sort`, `Action`, `NewKind` and the four `Sort` functions match — commit `843e297`; log `~/.local/state/handoff-sa/bondly-bootstrap-20261224T224225.log`
+- DC2 — met — Kevin chose "Approved, start now" and "Eco worker, one at a time" in the approval question, about 22:15 — commit `562f306`
+- Step 1 run 1 `bootstrap` — PASS — one attempt. Orchestrator rerun at 22:52: `scripts/vendor` 0; `blood check` 0; `scripts/check core/types.blood 1` → `PASS core/types.blood 1 tests`; `scripts/card nosuchcard` 2. 28 files, 974 insertions, nothing outside the brief plus three files the gate needs (`core/types_tests.blood`, `native/shim.blood`, `app/main.blood`). Contract types checked against `types.rs`: `Kind`, `Screen`, `SortKey`, `Sort`, `Action`, `NewKind` and the four `Sort` functions match — commit `843e297`; log `~/.local/state/handoff-sa/bondly-bootstrap-20261224T224225.log`
+- Step 1 run 2 `bootstrap-contract` — PASS — one attempt. Orchestrator rerun at 23:10: `scripts/vendor` 0; `blood check core native app` 0, `ok: check`; `scripts/check core/sorting.blood 4`, `core/zoom.blood 6` and `app/pickbar.blood 5` each exit 1 with `FAIL ...: blood test exit 2` (an empty test file is refused, so RED holds); `scripts/fixtures build/fixtures-rerun --plain` 0 with JPEG 312, HEIC 40, Video 10. `git diff 85ab33d HEAD`: 49 files, none under `plans/`, `prompts/`, `.harness/`, `README.md` or `workspace.blood` — commit `7e80b82`; log `~/.local/state/handoff-sa/bondly-bootstrap-contract-20261224T225347.log`
+- Open choices from run 2: HEIC fixtures are AV1 in a HEIF container because this machine has no HEVC encoder; libheif decodes them and a machine with the plugin writes real HEVC. `build_copies` has no return type in the plan and stays void. `Pool.pump` takes `PoolReady -> ui.ImageId` closures because 0.0.22 rejects the plan's `|x| -> y` writing.
 - DC3 — open — not run — plan, "Orchestrator steps" 3
 - DC4 — open — no cards launched — plan, "Worker cards"
 - DC5 — open — no code — plan, "Verification" 4
 - DC6 — open — bvid's player quit by itself in 3 of about 8 full-screen runs — `/home/kevin/coding/vid-backend-blood/.harness/bvid/progress.md`
 - DC7 — open — no code — plan, "Verification" 6
-- Failed attempts: none. No implementation step has run. The 22:15 incident above was stopped before any launch.
+- Failed attempts: none. Two incidents (22:15, 22:55) were stopped or absorbed before damage.
 
 ## Artifacts
 - [Plan](../../plans/bondly.md): design, measurements, contract, cards, checks
@@ -59,10 +63,11 @@ Goal: port all of Fondly to Blood, with zoom that never waits for a thumbnail an
 - [Checks](checks.md): which plan claims were verified
 
 ## Blockers
-- Kevin's approval, or the changes Kevin wants.
+- Kevin: was the new remote and its push his doing, and should bondly push every commit from now on?
+- Kevin: is another session still writing in this checkout? Incident 2 says one may be.
 - For DC6 only: bvid's quit bug, owned by session `bvid-video-player-terminal`.
 
 ## Ordered Next Actions
-1. Owner: Claude — Action: `cd /home/kevin/coding/bondly && handoff-sa plans/bondly.md bootstrap-contract` — Expected: worker exits 0 with one commit `feat(core,native): add contract stubs and fixtures`; rerun of the `prompts/bondly-contract.md` step 8 gate passes on `main` — Stop if: the worker fails twice, or its diff touches files outside its list
-2. Owner: Claude — Action: tick Progress item 1 in `plans/bondly.md` and commit it with `.harness/bondly/progress.md` — Expected: one commit, then a clean `git status --short` — Stop if: action 1's gate is not green on `main`
-3. Owner: Claude — Action: write the briefs for the three spikes of plan step 3 under `prompts/` — Expected: each spike has owned files, a measured gate and a commit subject — Stop if: a gate cannot be measured by a script
+1. Owner: Kevin — Action: answer the two questions asked in this OpenCode session at 23:13 — Expected: "push every commit" or "keep local only", and whether another writer is active — Stop if: an answer contradicts the plan's safety lines
+2. Owner: Claude — Action: `cd /home/kevin/coding/bondly && git fetch origin && git rebase origin/main` and push only if Kevin allows it, then write `prompts/bondly-bc7-spike.md` — Expected: one push or none, and a brief with owned files, a measured gate and a commit subject — Stop if: `git status --short` shows a file this session did not make
+3. Owner: Claude — Action: `cd /home/kevin/coding/bondly && handoff-sa plans/bondly.md bc7-spike` — Expected: the brief's gate (99% of 600 tiles within 16.7 ms, 8 MP/s per thread, no edge bleeding) — Stop if: BC7 is unavailable or the encoder stays under 8 MP/s per thread; revise the plan instead
