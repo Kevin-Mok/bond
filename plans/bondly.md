@@ -1,6 +1,6 @@
 # Bondly: a Blood port of Fondly where zooming never waits
 
-**Status (2026-12-24): written, not approved. No code exists. Do not start any step or worker until Kevin approves.**
+**Status (2026-12-24): approved by Kevin at about 22:15. Steps run in the order below. No worker card starts before steps 1-4 have passed.**
 
 ## Context
 
@@ -186,7 +186,9 @@ The C host keeps the page and layer behind each `ImageId`, so Blood's drawing co
 
 ## Orchestrator steps (Claude, in order)
 
-1. **`bootstrap`**: the repo, plan and prompt already exist. Add the workspace, licence, README, `AGENTS.md`, `.gitignore` (`pkg/ .ref/ .worktrees/ .local/ build/`), scripts, skill, generated fixtures and all contract stubs. `scripts/cc` adds `libturbojpeg.so`, `libheif.so` and `libmpv.so` links, as bvid's does. `scripts/card` must look for cards in table rows (``^| **`CARD`**``), because ranger-blood's version expects them at the start of a line. Gate: `blood check` exits 0.
+Kevin's choice at about 22:15: one eco worker does each step, one at a time. The orchestrator reruns every check, reads the diff and judges every screenshot.
+
+1. **`bootstrap`**: the repo, plan and prompt already exist. Add the workspace, licence, README, `AGENTS.md`, `.gitignore` (`pkg/ .ref/ .worktrees/ .local/ build/`), scripts, skill, generated fixtures and all contract stubs. `scripts/cc` adds `libturbojpeg.so`, `libheif.so` and `libmpv.so` links, as bvid's does. `scripts/card` must look for cards in table rows (``^| **`CARD`**``), because ranger-blood's version expects them at the start of a line. Gate: `blood check` exits 0. Two eco runs, one at a time, in the main checkout: `bootstrap` (`prompts/bondly-bootstrap.md`, the scaffold), then `bootstrap-contract` (`prompts/bondly-contract.md`, the stubs and fixtures).
 2. **`bvid-contract`**: message session `bvid-video-player-terminal`. Bondly will embed `bvnative` at a pinned commit and needs `Screen.resize(win, w, h)` and `Screen.hide(win)`, because `Screen` can only move a window today. Its `gui-app` card is not built, so Bondly runs the go/no-go test once and shares the result. Ask for the state of the full-screen quit bug. If bvid cannot add them, `bondnative` declares `XResizeWindow` and `XUnmapWindow` itself.
 3. **Three tests that can change the plan**, before any worker starts:
 
@@ -379,7 +381,7 @@ No command in this plan has run yet in `bondly`, because the folder is empty. Th
 
 ## Progress
 
-- [ ] 1 `bootstrap`
+- [ ] 1 `bootstrap`, `bootstrap-contract`
 - [ ] 2 `bvid-contract`
 - [ ] 3 `bc7-spike`, `glide-spike`, `video-spike`
 - [ ] 4 `host-patches`

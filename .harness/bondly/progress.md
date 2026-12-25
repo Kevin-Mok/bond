@@ -1,10 +1,11 @@
 # Handoff: Bondly, a Blood port of Fondly
 
 ## Launch this session
-- Agent/harness: Claude Code CLI, Opus 5.6, fish login shell
-- Session id: 3e701366-c4ab-4f69-9507-82977b7585b7 (from `CLAUDE_CODE_SESSION_ID`)
+- Agent/harness: OpenCode CLI, glm-5.4 (zai-coding-plan), orchestrator only
+- Session id: ses_d54d32c76ffeV7j7Af10NMU8zY (from `$OPENCODE_SESSION_ID`)
 - Working directory: /home/kevin/coding/bondly
-- Resume: `cd /home/kevin/coding/bondly && claude --resume 3e701366-c4ab-4f69-9507-82977b7585b7`
+- Resume: `cd /home/kevin/coding/bondly && opencode -s ses_d54d32c76ffeV7j7Af10NMU8zY`
+- Earlier planning session: Claude Code CLI, Opus 5.6, `claude --resume 3e701366-c4ab-4f69-9507-82977b7585b7`
 
 ## Goal and Done Criteria
 Goal: port all of Fondly to Blood, with zoom that never waits for a thumbnail and videos playing inside the viewer.
@@ -22,6 +23,7 @@ Goal: port all of Fondly to Blood, with zoom that never waits for a thumbnail an
 - Never write in photo folders. Real names, paths and frames never enter Git, logs or worker prompts. Workers never read `/home/kevin/coding/fondly/.local`.
 - Do not edit `/home/kevin/coding/vid-backend-blood` or `/home/kevin/coding/ranger-blood`; other sessions own them.
 - Workers use `opendesign/deepseek-v4.1-flash-eco` only.
+- One eco worker at a time, in plan order. The orchestrator implements no step itself (Kevin, about 22:15).
 
 ## Decisions
 - Kevin: sharp copies in `/mnt/usb-8tb/thumbnails`, 100 GB cap. Videos play inside the viewer.
@@ -29,21 +31,26 @@ Goal: port all of Fondly to Blood, with zoom that never waits for a thumbnail an
 - BC7 copies replace PNG thumbnails: no decoding on zoom.
 - bvid is used for video only. Its decoder lost to the CPU on JPEG and tied on HEIC.
 - Fondly stays installed and default.
+- Kevin approved the plan as written and chose eco workers for steps 1-4 too (about 22:15, OpenCode).
+- Step 1 is two eco runs: `bootstrap` (scaffold), then `bootstrap-contract` (stubs and fixtures). Briefs: `prompts/bondly-bootstrap.md`, `prompts/bondly-contract.md`.
+- Skill admission gate for `.agents/skills/blood-tui` and `AGENTS.md`: PASS. `vetted-skills.md` has no `blood-tui` entry; ranger-blood and bvid carry the same project skill. Value 4, uniqueness 2, score about 6.6 (cost about 152), description opens with its trigger. Not recorded in linux-config: `docs/skill-admissions.md` there is machine-generated and that checkout holds other sessions' uncommitted work.
 
 ## Current State
-- `/home/kevin/coding/bondly`, branch `main`, no remote. It holds the plan, prompt, this file and `checks.md`. No code.
-- Kevin declined the approval prompt at about 21:30 on 2026-12-24 without giving a reason, then asked for this handoff.
+- `/home/kevin/coding/bondly`, branch `main`, no remote. It holds the plan, the card prompt, two bootstrap briefs, this file and `checks.md`. No code yet.
+- Kevin declined the approval prompt at about 21:30 on 2026-12-24, asked for a handoff, then approved the plan here at about 22:15.
 - `/mnt/usb-8tb/thumbnails` exists and is empty.
+- Environment checked at 22:12: `blood 0.0.22` in `~/.blood/bin` (not on PATH), ranger-blood `.ref/blood` at v0.0.22, Fondly `3058858`, `opendesign/deepseek-v4.1-flash-eco` in `opencode models`, `handoff-sa` on PATH.
+- Incident, 22:15 to 22:22: another session wrote the scaffold, `core/types.blood` and all 22 stubs in this checkout, uncommitted. Its process was not identified. Kevin stopped it and chose eco for every step. By 22:40 every file was gone, `.ref` included, and the checkout held only the two briefs. Eco starts step 1 from scratch. Lesson: `tasks/lessons.md`.
 
 ## Evidence and Failed Attempts
-- DC1 — met — `git ls-files --error-unmatch plans/bondly.md prompts/bondly-card.md` → both listed — this commit
-- DC2 — open — approval prompt → declined, no reason — next action 1
+- DC1 — met — `git ls-files --error-unmatch plans/bondly.md prompts/bondly-card.md` → both listed — commit `30051ff`
+- DC2 — met — Kevin chose "Approved, start now" and "Eco worker, one at a time" in the approval question, about 22:15 — commit that adds `prompts/bondly-bootstrap.md`
 - DC3 — open — not run — plan, "Orchestrator steps" 3
 - DC4 — open — no cards launched — plan, "Worker cards"
 - DC5 — open — no code — plan, "Verification" 4
 - DC6 — open — bvid's player quit by itself in 3 of about 8 full-screen runs — `/home/kevin/coding/vid-backend-blood/.harness/bvid/progress.md`
 - DC7 — open — no code — plan, "Verification" 6
-- Failed attempts: None — no implementation step has run
+- Failed attempts: none. No implementation step has run. The 22:15 incident above was stopped before any launch.
 
 ## Artifacts
 - [Plan](../../plans/bondly.md): design, measurements, contract, cards, checks
@@ -55,6 +62,6 @@ Goal: port all of Fondly to Blood, with zoom that never waits for a thumbnail an
 - For DC6 only: bvid's quit bug, owned by session `bvid-video-player-terminal`.
 
 ## Ordered Next Actions
-1. Owner: Kevin — Action: `nvim /home/kevin/coding/bondly/plans/bondly.md` — Expected: "approved", or what to change — Stop if: anything in Decisions is wrong
-2. Owner: Claude — Action: `git clone --depth 1 -b v0.0.22 file:///home/kevin/coding/ranger-blood/.ref/blood /home/kevin/coding/bondly/.ref/blood`, then the rest of plan step 1 — Expected: `blood check` exits 0 — Stop if: DC2 is not met
-3. Owner: Claude — Action: run `bc7-spike` from plan step 3 — Expected: 99% of frames within 16.7 ms — Stop if: neither BC7 nor its fallback meets that; revise the plan
+1. Owner: Claude — Action: `cd /home/kevin/coding/bondly && handoff-sa plans/bondly.md bootstrap` — Expected: worker exits 0 with one commit `chore: scaffold the bondly workspace and scripts`; rerun of the `prompts/bondly-bootstrap.md` step 8 gate exits 0 — Stop if: the worker fails twice, or its diff touches files outside its list
+2. Owner: Claude — Action: `cd /home/kevin/coding/bondly && handoff-sa plans/bondly.md bootstrap-contract` — Expected: the `prompts/bondly-contract.md` step 8 gate passes on `main` — Stop if: action 1's gate is not green on `main`
+3. Owner: Claude — Action: start plan step 2 `bvid-contract` with its own brief — Expected: bvid answers on `Screen.resize` and `Screen.hide` — Stop if: both bootstrap gates are not green
