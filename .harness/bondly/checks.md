@@ -61,3 +61,12 @@ Judgement calls recorded rather than hidden:
 - `tiers` test counts moved because `Look.last` is exclusive, proven by Fondly's `visible = 8..11`; the new count is pinned by a full `pairs(v) == ...` string, not loosened.
 - Where Blood cannot express a Rust case, the card says so: `bad-\xff.txt` became `bad-é.txt` (paths are `str`), `created_date_is_read` needs a birth time Linux does not expose here, `missing_directory_is_an_error` sees an empty listing because `list_with` has no error channel, and Blood has no `Key::Tab` variant.
 - Tests only write in `std.r#test.TempDir`; nothing touched a real photo folder or `fondly/.local`.
+
+## Wave 2 so far (2026-12-25)
+
+| Card | PASS line | Merged |
+|---|---|---|
+| `state-nav` | `PASS core/nav.blood 29 tests` | `0ecf824` |
+| `state-marks` | `PASS core/marks.blood 33 tests` (MIN 24) | `3c90e70` |
+
+`state-marks` reuses `nav.select`, marquee's private `sync_marks` and `pick.pick_shows`; four Rust tests stay with `core/state.blood` because they gate `apply`, and `rescan` cannot report a failed listing because `list_with` has no error channel. The whole-workspace `blood test` shows 57 failures inside vendored `pkg/` suites (ABI hash, `verify` seeds); `blood test core` is 200/200 and the merge gate is green.
