@@ -1,0 +1,135 @@
+namespace bondcore
+
+/// One sharp copy, as the cap check sees it.
+priv fn sf(path: str, bytes: u64, used: i64) -> SharpFile {
+    SharpFile { path: path.clone(), bytes: bytes, used: used }
+}
+
+/// Paths joined with commas, so one assert reads the whole delete list and its order.
+priv fn listed(paths: [str]) -> str {
+    let out: str = ""
+    for p in paths {
+        if out.len > 0 {
+            out.push(",")
+        }
+        out.push(p)
+    }
+    out
+}
+
+/// The 32 hex digits a sharp copy's name starts with.
+priv fn hex32() -> str {
+    "0123456789abcdef0123456789abcdef"
+}
+
+/// The 30 hex digits after the folder's two.
+priv fn hex30() -> str {
+    "0123456789abcdef0123456789abcd"
+}
+
+/// A sharp copy's name for `folder`, with the folder's digits in front.
+priv fn sharp_name(folder: str) -> str {
+    "${folder}${hex30()}.bl"
+}
+
+test "sharp_names_matching_their_folder_are_kept" {
+    assert hex32().len == 32
+    assert hex30().len == 30
+    assert is_sharp_name("01", sharp_name("01"))
+    // Every digit of the folder has to match the name's first two.
+    assert is_sharp_name("0f", sharp_name("0f"))
+    assert is_sharp_name("ff", sharp_name("ff"))
+    assert is_sharp_name("00", sharp_name("00"))
+}
+
+test "sharp_names_reject_a_wrong_folder_length" {
+    let h: str = hex32()
+    assert !is_sharp_name("", "${h}.bl")
+    assert !is_sharp_name("0", "${h}.bl")
+    assert !is_sharp_name("012", "${h}.bl")
+}
+
+test "sharp_names_reject_non_hex_digits" {
+    let h: str = hex32()
+    assert !is_sharp_name("0g", "${h}.bl")
+    assert !is_sharp_name("0 ", "${h}.bl")
+    // 32 digits, with a `g` at position 2.
+    assert !is_sharp_name("01", "01g3456789abcdef0123456789abcdef.bl")
+}
+
+test "sharp_names_reject_uppercase_digits" {
+    let h: str = hex32()
+    assert !is_sharp_name("0A", "${h}.bl")
+    assert !is_sharp_name("01", "0123456789ABCDEF0123456789ABCDEF.bl")
+}
+
+test "sharp_names_reject_a_folder_that_does_not_match" {
+    assert !is_sharp_name("02", sharp_name("01"))
+    assert !is_sharp_name("0a", sharp_name("01"))
+}
+
+test "sharp_names_reject_a_bad_extension_or_length" {
+    let h: str = hex32()
+    assert !is_sharp_name("01", h)
+    assert !is_sharp_name("01", "${h}.blx")
+    assert !is_sharp_name("01", "${h}.BL")
+    // 31 and 33 digits are both wrong.
+    assert !is_sharp_name("01", "0123456789abcdef0123456789abcde.bl")
+    assert !is_sharp_name("01", "0123456789abcdef0123456789abcdef5.bl")
+    // A folder's own name is not a sharp copy.
+    assert !is_sharp_name("01", "01")
+}
+
+test "cap_at_or_under_keeps_every_copy" {
+    let none: Vec<SharpFile> = Vec.new()
+    assert listed(to_delete(none, 0)) == ""
+    let two: Vec<SharpFile> = Vec.new()
+    two.push(sf("/a", 10, 1))
+    two.push(sf("/b", 90, 2))
+    // Exactly at the cap.
+    assert listed(to_delete(two, 100)) == ""
+    // Under it.
+    assert listed(to_delete(two, 1000)) == ""
+}
+
+test "cap_over_deletes_the_oldest_first" {
+    let files: Vec<SharpFile> = Vec.new()
+    files.push(sf("/old", 100, 1))
+    files.push(sf("/mid", 200, 2))
+    files.push(sf("/new", 800, 3))
+    // 1,100 bytes over a 1,000 cap; deleting the two oldest leaves 800.
+    assert listed(to_delete(files, 1000)) == "/old,/mid"
+    // The newest is never touched once the total fits.
+    assert !to_delete(files, 1000).contains("/new")
+}
+
+test "cap_stops_at_ninety_five_percent" {
+    let files: Vec<SharpFile> = Vec.new()
+    files.push(sf("/a", 300, 10))
+    files.push(sf("/b", 250, 20))
+    files.push(sf("/c", 200, 30))
+    files.push(sf("/d", 400, 40))
+    // 1,150 bytes, cap 1,000, target 950: the 300-byte oldest is enough.
+    assert listed(to_delete(files, 1000)) == "/a"
+}
+
+test "cap_keeps_the_newest_when_the_oldest_is_enough" {
+    let files: Vec<SharpFile> = Vec.new()
+    files.push(sf("/old", 600, 1))
+    files.push(sf("/new", 500, 2))
+    // 1,100 bytes, target 950: deleting the 600-byte old copy leaves 500.
+    assert listed(to_delete(files, 1000)) == "/old"
+}
+
+test "one_copy_above_the_cap_is_deleted" {
+    let files: Vec<SharpFile> = Vec.new()
+    files.push(sf("/one", 101, 5))
+    assert listed(to_delete(files, 100)) == "/one"
+}
+
+test "cap_of_zero_deletes_every_copy" {
+    let files: Vec<SharpFile> = Vec.new()
+    files.push(sf("/a", 2, 7))
+    files.push(sf("/b", 3, 8))
+    assert listed(to_delete(files, 0)) == "/a,/b"
+}

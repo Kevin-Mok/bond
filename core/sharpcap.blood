@@ -1,4 +1,4 @@
-/// Keeping sharp copies under the cap. New in Bondly. Stub: the `sharp-cap` card fills it in.
+/// Keeping sharp copies under the cap. New in Bondly. Card `sharp-cap`.
 namespace bondcore
 
 pub struct SharpFile {
@@ -7,10 +7,57 @@ pub struct SharpFile {
     used: i64
 }
 
-pub fn is_sharp_name(folder: str, name: str) -> bool {
-    false
+/// True for a lowercase hex digit.
+priv fn hex_digit(c: u8) -> bool {
+    (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')
 }
 
+/// True for a name the cap may delete: `ab/` + 32 lowercase hex digits + `.bl`, whose first two
+/// digits match the folder. Anything else in the sharp folder is never deleted.
+pub fn is_sharp_name(folder: str, name: str) -> bool {
+    if folder.len != 2 || name.len != 35 || !name.ends_with(".bl") {
+        return false
+    }
+    for i in 0..2 {
+        if !hex_digit(folder.byte(i)) {
+            return false
+        }
+    }
+    for i in 0..32 {
+        if !hex_digit(name.byte(i)) {
+            return false
+        }
+    }
+    name.byte(0) == folder.byte(0) && name.byte(1) == folder.byte(1)
+}
+
+/// The paths to delete to bring `files` to at most 95% of `cap`, oldest `used` first.
 pub fn to_delete(files: [SharpFile], cap: u64) -> Vec<str> {
-    Vec.new()
+    let out: Vec<str> = Vec.new()
+    let total: u64 = 0
+    for f in files {
+        total = total + f.bytes
+    }
+    if total <= cap {
+        return out
+    }
+    let target: u64 = cap * 95 / 100
+    // Sort indices, so the caller's list is untouched and equal dates break by path.
+    let order: Vec<u64> = Vec.new()
+    for i in 0..files.len() {
+        order.push(i)
+    }
+    order.sort_by(|a: u64, b: u64| -> Ordering {
+        files[a]
+            .used
+            .cmp(files[b].used)
+            .then(files[a].path.cmp(files[b].path))
+    })
+    for i in order {
+        if total > target {
+            out.push(files[i].path.clone())
+            total = total - files[i].bytes
+        }
+    }
+    out
 }
