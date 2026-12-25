@@ -10,7 +10,7 @@ The name is the relation. Blood is the language; the bond is what you have with 
 
 > **Status: the viewer is being joined.** 2026-12-25: all 22 worker cards are merged and every one passes its `scripts/check` (last full run 329 tests); the three spikes are decided — `bc7-spike` go, `glide-spike` fallback (tiles snap, fades and scaling stay), `video-spike` pass (mpv inside bond's window for 30 s, no blank sample); host patches pass. Join stage 1 is in: `core/state.blood` dispatches every action (`PASS core/state.blood 10 tests`). Stage 2 is in: `native/shim.c` decodes JPEG and HEIF and halves, and `native/build.blood` writes both copy files (`PASS native/shim.blood 8 tests`, `PASS native/build.blood 14 tests`); the decode gap the plan never assigned is recorded in [the postmortem](docs/postmortem/2026-12-25-join-build-shim-stub.md). `app/main.blood` is still a 4-line stub, so there is no viewer window yet. Design and cards: [plans/bond.md](plans/bond.md).
 >
-> The rename is done: repository, directory, packages and the `bond` namespace all use the name; no `bondly` remains.
+> The rename to `bond` is done in the GitHub repository, this directory, the package and the namespace.
 
 ## Tech Stack And Why Chosen
 
