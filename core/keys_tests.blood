@@ -1,0 +1,267 @@
+namespace bondcore
+
+/// A state with the fields `on_key` reads, on the given screen.
+priv fn keys_state(screen: Screen) -> State {
+    State {
+        dir: "/tmp/bondly-keys",
+        screen: screen,
+        cell: 200.0,
+        visible: (0u64, 1u64),
+        win: (0.0, 0.0),
+        view: PhotoView { zoom: 1.0, pan: (0.0, 0.0), quarter_turns: 0 },
+    }
+}
+
+/// A plain key, without modifiers.
+priv fn keys_plain(k: Key) -> KeyPress {
+    KeyPress { key: k.clone(), ctrl: false, shift: false, alt: false }
+}
+
+/// A character typed with Ctrl, as the window decodes a command chord.
+priv fn keys_cmd(text: str, shift: bool) -> KeyPress {
+    KeyPress { key: Key.Char { text: text.clone() }, ctrl: true, shift: shift, alt: false }
+}
+
+/// A character typed without modifiers.
+priv fn keys_text(text: str) -> KeyPress {
+    KeyPress { key: Key.Char { text: text.clone() }, ctrl: false, shift: false, alt: false }
+}
+
+/// A character typed with Shift, which the window reports as uppercase text.
+priv fn keys_shift_text(text: str) -> KeyPress {
+    KeyPress { key: Key.Char { text: text.clone() }, ctrl: false, shift: true, alt: false }
+}
+
+/// A key pressed with Alt.
+priv fn keys_alt(k: Key) -> KeyPress {
+    KeyPress { key: k.clone(), ctrl: false, shift: false, alt: true }
+}
+
+/// A state whose delete dialog is open, about one path.
+priv fn keys_confirming() -> State {
+    let s: State = keys_state(Screen.Grid)
+    let paths: Vec<str> = Vec.new()
+    paths.push("/tmp/bondly-keys/a.jpg")
+    s.confirm_delete = .Some(paths)
+    s
+}
+
+/// A state whose New file dialog is open.
+priv fn keys_naming() -> State {
+    let s: State = keys_state(Screen.Grid)
+    s.naming = .Some(Naming { kind: NewKind.File })
+    s
+}
+
+/// A grid state that is the picker for `pick`.
+priv fn keys_picking(pick: Pick) -> State {
+    let s: State = keys_state(Screen.Grid)
+    s.pick = .Some(pick.clone())
+    s
+}
+
+/// A picker with nothing filled in yet.
+priv fn keys_pick() -> Pick {
+    Pick { mode: PickMode.Open, out: "/tmp/bondly-keys/answer" }
+}
+
+test "command_zoom_keys_work_on_both_screens" {
+    assert on_key(keys_state(Screen.Grid), keys_cmd("=", false)) == [Action.ZoomIn]
+    assert on_key(keys_state(Screen.Grid), keys_cmd("+", false)) == [Action.ZoomIn]
+    assert on_key(keys_state(Screen.Grid), keys_cmd("-", false)) == [Action.ZoomOut]
+    assert on_key(keys_state(Screen.Grid), keys_cmd("0", false)) == [Action.ZoomReset]
+    assert on_key(keys_state(Screen.Viewer), keys_cmd("+", false)) == [Action.ZoomIn]
+    assert on_key(keys_state(Screen.Viewer), keys_cmd("-", false)) == [Action.ZoomOut]
+    assert on_key(keys_state(Screen.Viewer), keys_cmd("0", false)) == [Action.ZoomReset]
+}
+
+test "arrows_move_the_grid_selection_and_stop_at_the_edges" {
+    assert on_key(keys_state(Screen.Grid), keys_plain(Key.Right)) == [Action.Move(1)]
+    assert on_key(keys_state(Screen.Grid), keys_plain(Key.Left)) == [Action.Move(-1)]
+    assert on_key(keys_state(Screen.Grid), keys_plain(Key.Down)) == [Action.Row(1)]
+    assert on_key(keys_state(Screen.Grid), keys_plain(Key.Up)) == [Action.Row(-1)]
+}
+
+test "arrows_move_the_viewer_and_stop_at_the_ends" {
+    assert on_key(keys_state(Screen.Viewer), keys_plain(Key.Right)) == [Action.Move(1)]
+    assert on_key(keys_state(Screen.Viewer), keys_plain(Key.Left)) == [Action.Move(-1)]
+    assert on_key(keys_state(Screen.Viewer), keys_plain(Key.Down)) == [Action.Move(1)]
+    assert on_key(keys_state(Screen.Viewer), keys_plain(Key.Up)) == [Action.Move(-1)]
+}
+
+test "home_and_end_go_to_the_first_and_last_item" {
+    assert on_key(keys_state(Screen.Grid), keys_plain(Key.End)) == [Action.Last]
+    assert on_key(keys_state(Screen.Grid), keys_plain(Key.Home)) == [Action.First]
+    assert on_key(keys_state(Screen.Viewer), keys_plain(Key.End)) == [Action.Last]
+    assert on_key(keys_state(Screen.Viewer), keys_plain(Key.Home)) == [Action.First]
+}
+
+test "enter_opens_images_and_videos_by_kind" {
+    assert on_key(keys_state(Screen.Grid), keys_plain(Key.Enter)) == [Action.Open]
+    assert on_key(keys_state(Screen.Viewer), keys_plain(Key.Enter)) == [Action.Open]
+}
+
+test "escape_and_backspace_navigate_by_screen" {
+    assert on_key(keys_state(Screen.Grid), keys_plain(Key.Escape)).len() == 0
+    assert on_key(keys_state(Screen.Grid), keys_plain(Key.Backspace)) == [Action.Parent]
+    assert on_key(keys_state(Screen.Viewer), keys_plain(Key.Escape)) == [Action.Back]
+    assert on_key(keys_state(Screen.Viewer), keys_plain(Key.Backspace)) == [Action.Back]
+}
+
+test "viewer_letters_type_in_the_grid_but_never_zoom" {
+    assert on_key(keys_state(Screen.Grid), keys_text("1")) == [Action.Type("1")]
+    assert on_key(keys_state(Screen.Grid), keys_text("r")) == [Action.Type("r")]
+    assert on_key(keys_state(Screen.Grid), keys_shift_text("R")) == [Action.Type("R")]
+    assert on_key(keys_state(Screen.Viewer), keys_text("1")) == [Action.ActualSize]
+    assert on_key(keys_state(Screen.Viewer), keys_text("r")) == [Action.RotateCw]
+    assert on_key(keys_state(Screen.Viewer), keys_shift_text("R")) == [Action.RotateCcw]
+}
+
+test "f11_toggles_full_screen_on_both_screens" {
+    let f11: Key = Key.F { n: 11u8 }
+    assert on_key(keys_state(Screen.Grid), keys_plain(f11.clone())) == [Action.FullScreen]
+    assert on_key(keys_state(Screen.Viewer), keys_plain(f11)) == [Action.FullScreen]
+}
+
+test "delete_asks_before_trashing_on_both_screens" {
+    assert on_key(keys_state(Screen.Grid), keys_plain(Key.Delete)) == [Action.AskDelete]
+    assert on_key(keys_state(Screen.Viewer), keys_plain(Key.Delete)) == [Action.AskDelete]
+    assert on_key(keys_confirming(), keys_plain(Key.Escape)) == [Action.CancelDelete]
+}
+
+test "the_delete_dialog_leaves_its_keys_to_the_dialog" {
+    let s: State = keys_confirming()
+    assert on_key(s.clone(), keys_plain(Key.Right)).len() == 0
+    assert on_key(s.clone(), keys_plain(Key.Down)).len() == 0
+    assert on_key(s.clone(), keys_plain(Key.Left)).len() == 0
+    assert on_key(s.clone(), keys_plain(Key.Home)).len() == 0
+    assert on_key(s.clone(), keys_plain(Key.End)).len() == 0
+    assert on_key(s.clone(), keys_plain(Key.Enter)).len() == 0
+    assert on_key(s.clone(), keys_text(" ")).len() == 0
+    assert on_key(s.clone(), keys_text("q")).len() == 0
+    assert on_key(s, keys_plain(Key.Escape)) == [Action.CancelDelete]
+}
+
+test "ctrl_b_toggles_the_sidebar" {
+    assert on_key(keys_state(Screen.Grid), keys_cmd("b", false)) == [Action.Sidebar]
+    assert on_key(keys_state(Screen.Viewer), keys_cmd("b", false)) == [Action.Sidebar]
+}
+
+test "ctrl_shift_f_hides_folder_tiles" {
+    assert on_key(keys_state(Screen.Grid), keys_cmd("F", true)) == [Action.ToggleFolders]
+}
+
+test "ctrl_f_leaves_folder_tiles_alone" {
+    assert on_key(keys_state(Screen.Grid), keys_cmd("f", false)).len() == 0
+    assert on_key(keys_state(Screen.Viewer), keys_cmd("f", false)).len() == 0
+}
+
+test "unhandled_keys_are_left_for_the_app" {
+    let f24: Key = Key.F { n: 24u8 }
+    assert on_key(keys_state(Screen.Grid), keys_plain(f24.clone())).len() == 0
+    assert on_key(keys_state(Screen.Viewer), keys_plain(f24)).len() == 0
+}
+
+test "typing_reaches_the_grid_only" {
+    assert on_key(keys_state(Screen.Grid), keys_text("q")) == [Action.Type("q")]
+    assert on_key(keys_state(Screen.Viewer), keys_text("q")).len() == 0
+}
+
+test "alt_left_and_alt_right_walk_history_in_the_grid" {
+    assert on_key(keys_state(Screen.Grid), keys_alt(Key.Left)) == [Action.HistoryBack]
+    assert on_key(keys_state(Screen.Grid), keys_alt(Key.Right)) == [Action.HistoryForward]
+}
+
+test "alt_arrows_do_nothing_in_the_viewer" {
+    assert on_key(keys_state(Screen.Viewer), keys_alt(Key.Left)).len() == 0
+    assert on_key(keys_state(Screen.Viewer), keys_alt(Key.Right)).len() == 0
+}
+
+test "f5_lists_the_folder_again" {
+    let f5: Key = Key.F { n: 5u8 }
+    assert on_key(keys_state(Screen.Grid), keys_plain(f5.clone())) == [Action.Rescan]
+    assert on_key(keys_state(Screen.Viewer), keys_plain(f5)) == [Action.Rescan]
+}
+
+test "ctrl_a_marks_every_file_in_the_grid_only" {
+    assert on_key(keys_state(Screen.Grid), keys_cmd("a", false)) == [Action.MarkAll]
+    assert on_key(keys_state(Screen.Grid), keys_cmd("A", true)).len() == 0
+    assert on_key(keys_state(Screen.Viewer), keys_cmd("a", false)).len() == 0
+}
+
+test "escape_closes_the_menu" {
+    let with_menu: State = keys_state(Screen.Grid)
+    with_menu.menu = .Some(Menu { at: 0, x: 30.0, y: 40.0 })
+    assert on_key(with_menu, keys_plain(Key.Escape)) == [Action.CloseMenu]
+    assert on_key(keys_state(Screen.Grid), keys_plain(Key.Escape)).len() == 0
+}
+
+test "grid_layout_chords_switch_the_list_and_previews" {
+    assert on_key(keys_state(Screen.Grid), keys_cmd("1", false)) == [Action.SetLayout(Layout.List)]
+    assert on_key(keys_state(Screen.Grid), keys_cmd("2", false)) == [Action.SetLayout(Layout.Grid)]
+    let list: State = keys_state(Screen.Grid)
+    list.layout = .List
+    assert on_key(list, keys_cmd("t", false)) == [Action.ToggleThumbs]
+    assert on_key(keys_state(Screen.Grid), keys_cmd("t", false)).len() == 0
+}
+
+test "ctrl_n_asks_for_a_new_file_or_folder" {
+    assert on_key(keys_state(Screen.Grid), keys_cmd("n", false)) == [Action.AskNew(NewKind.File)]
+    assert on_key(keys_state(Screen.Grid), keys_cmd("N", true)) == [Action.AskNew(NewKind.Folder)]
+    assert on_key(keys_state(Screen.Viewer), keys_cmd("n", false)).len() == 0
+}
+
+test "ctrl_h_toggles_hidden_names_in_the_grid" {
+    assert on_key(keys_state(Screen.Grid), keys_cmd("h", false)) == [Action.ToggleHidden]
+    assert on_key(keys_state(Screen.Viewer), keys_cmd("h", false)).len() == 0
+}
+
+test "the_naming_dialog_leaves_its_keys_to_the_field" {
+    let s: State = keys_naming()
+    assert on_key(s.clone(), keys_text("q")).len() == 0
+    assert on_key(s.clone(), keys_plain(Key.Enter)).len() == 0
+    assert on_key(s.clone(), keys_plain(Key.Backspace)).len() == 0
+    assert on_key(s, keys_plain(Key.Escape)) == [Action.CancelNew]
+}
+
+test "pick_accepts_and_cancels_from_the_grid" {
+    let enter: KeyPress = KeyPress { key: Key.Enter, ctrl: true, shift: false, alt: false }
+    assert on_key(keys_picking(keys_pick()), enter) == [Action.PickAccept]
+    assert on_key(keys_picking(keys_pick()), keys_plain(Key.Escape)) == [Action.PickCancel]
+}
+
+test "pick_escape_waits_for_the_drag_and_menus" {
+    let s: State = keys_picking(keys_pick())
+    let base: Vec<str> = Vec.new()
+    let before: Vec<str> = Vec.new()
+    s.marquee = .Some(Marquee {
+        from: (0.0, 0.0),
+        to: (0.0, 0.0),
+        geo: Geo { cols: 1u64, size: (10.0, 10.0), gap: 0.0, rows: false },
+        base: base,
+        before: before,
+    })
+    assert on_key(s, keys_plain(Key.Escape)).len() == 0
+    let m: State = keys_picking(keys_pick())
+    m.menu = .Some(Menu { at: 0, x: 30.0, y: 40.0 })
+    assert on_key(m, keys_plain(Key.Escape)) == [Action.CloseMenu]
+    let c: State = keys_picking(keys_pick())
+    c.col_menu = .Some((30.0, 40.0))
+    assert on_key(c, keys_plain(Key.Escape)) == [Action.CloseMenu]
+}
+
+test "pick_space_previews_until_typing_starts" {
+    assert on_key(keys_picking(keys_pick()), keys_text(" ")) == [Action.PickPreview]
+    let typing: State = keys_picking(keys_pick())
+    typing.typed = "a"
+    assert on_key(typing, keys_text(" ")) == [Action.Type(" ")]
+}
+
+test "the_overwrite_question_keeps_its_escape" {
+    let pick: Pick = keys_pick()
+    pick.overwrite = .Some("/tmp/bondly-keys/answer")
+    assert on_key(keys_picking(pick), keys_plain(Key.Escape)) == [Action.PickKeep]
+    let again: Pick = keys_pick()
+    again.overwrite = .Some("/tmp/bondly-keys/answer")
+    assert on_key(keys_picking(again), keys_text("q")).len() == 0
+}

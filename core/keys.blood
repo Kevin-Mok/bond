@@ -1,6 +1,169 @@
-/// Key presses to actions, ported from Fondly's `src/keys.rs`. Stub: the `keys` card fills it in.
+/// Key presses to actions, ported from Fondly's `src/keys.rs`.
 namespace bondcore
 
+/// True when the picker is asking whether to replace its file.
+priv fn keys_has_overwrite(s: State) -> bool {
+    if s.pick is .Some(p) {
+        p.overwrite.is_some()
+    } else {
+        false
+    }
+}
+
+/// The actions for `k`; empty when the app keeps the key.
+///
+/// A dialog owns the keyboard while it is open: the delete, naming and overwrite questions keep
+/// every key but their own Escape. A picker in the grid holds Ctrl+Enter, Escape and a leading
+/// space. Command chords work on both screens unless the comment says otherwise.
 pub fn on_key(s: State, k: KeyPress) -> Vec<Action> {
-    Vec.new()
+    let out: Vec<Action> = Vec.new()
+    let key: Key = k.key.clone()
+    let ctrl: bool = k.ctrl
+    let shift: bool = k.shift
+    let alt: bool = k.alt
+
+    // Escape cancels the delete dialog; every other key goes to the focused button.
+    if s.confirm_delete.is_some() {
+        if key is Key.Escape {
+            out.push(.CancelDelete)
+        }
+        return out
+    }
+    // This runs before the name field hears the key, so leave it everything else.
+    if s.naming.is_some() {
+        if key is Key.Escape {
+            out.push(.CancelNew)
+        }
+        return out
+    }
+    let picking: bool = s.pick.is_some()
+    if picking && keys_has_overwrite(s) {
+        if key is Key.Escape {
+            out.push(.PickKeep)
+        }
+        return out
+    }
+    if picking && s.screen is Screen.Grid {
+        if key is Key.Enter && ctrl {
+            out.push(.PickAccept)
+            return out
+        }
+        if key is Key.Escape && s.menu.is_none() && s.col_menu.is_none() {
+            // Esc during a drag ends the drag, which the app reports to the marquee.
+            if s.marquee.is_some() {
+                return out
+            }
+            out.push(.PickCancel)
+            return out
+        }
+        if key is Key.Char { text: t } && t == " " && s.typed.len() == 0 {
+            out.push(.PickPreview)
+            return out
+        }
+    }
+    // A character typed with Ctrl, lowercased so Shift only changes the letter's case.
+    let chord: Option<str> = match key {
+        Key.Char { text } => if ctrl && !alt { .Some(std.text.lower(text)) } else { .None },
+        _ => .None,
+    }
+    if chord is .Some(c) {
+        if s.screen is Screen.Grid {
+            if c == "n" {
+                out.push(.AskNew(if shift { NewKind.Folder } else { NewKind.File }))
+                return out
+            }
+            if c == "h" {
+                out.push(.ToggleHidden)
+                return out
+            }
+            if c == "1" {
+                out.push(.SetLayout(Layout.List))
+                return out
+            }
+            if c == "2" {
+                out.push(.SetLayout(Layout.Grid))
+                return out
+            }
+            if c == "t" && s.layout is Layout.List {
+                out.push(.ToggleThumbs)
+                return out
+            }
+        }
+        if c == "f" && shift {
+            out.push(.ToggleFolders)
+            return out
+        }
+        if c == "=" || c == "+" {
+            out.push(.ZoomIn)
+            return out
+        }
+        if c == "-" {
+            out.push(.ZoomOut)
+            return out
+        }
+        if c == "0" {
+            out.push(.ZoomReset)
+            return out
+        }
+        if c == "b" {
+            out.push(.Sidebar)
+            return out
+        }
+        if c == "a" && !shift {
+            if s.screen is Screen.Grid {
+                out.push(.MarkAll)
+            }
+            return out
+        }
+        // Every other Ctrl chord stays with the app.
+        return out
+    }
+    let action: Option<Action> = match key {
+        // Alt+Left and Alt+Right walk the folder history, in the grid only.
+        Key.Left if alt => if s.screen is Screen.Grid { .Some(.HistoryBack) } else { .None },
+        Key.Right if alt => if s.screen is Screen.Grid { .Some(.HistoryForward) } else { .None },
+        Key.F { n } => match n {
+            5u8 => .Some(.Rescan),
+            11u8 => .Some(.FullScreen),
+            _ => .None,
+        },
+        Key.Left => .Some(.Move(-1)),
+        Key.Right => .Some(.Move(1)),
+        Key.Up if s.screen is Screen.Grid => .Some(.Row(-1)),
+        Key.Down if s.screen is Screen.Grid => .Some(.Row(1)),
+        Key.Up => .Some(.Move(-1)),
+        Key.Down => .Some(.Move(1)),
+        Key.Home => .Some(.First),
+        Key.End => .Some(.Last),
+        Key.Enter => .Some(.Open),
+        Key.Delete => .Some(.AskDelete),
+        Key.Backspace if s.screen is Screen.Viewer => .Some(.Back),
+        Key.Backspace => .Some(.Parent),
+        Key.Escape if s.screen is Screen.Viewer => .Some(.Back),
+        Key.Escape if s.menu.is_some() || s.col_menu.is_some() => .Some(.CloseMenu),
+        Key.Escape => .None,
+        // 1: 100%, R: rotate, Shift+R: the other way.
+        Key.Char { text } if s.screen is Screen.Viewer => {
+            if text == "1" {
+                .Some(.ActualSize)
+            } else if std.text.eq_ignore_ascii_case(text, "r") {
+                .Some(if shift { Action.RotateCcw } else { Action.RotateCw })
+            } else {
+                .None
+            }
+        }
+        // Type-ahead takes letters in the grid; Shift only makes them uppercase.
+        Key.Char { text } if s.screen is Screen.Grid => {
+            if alt || ctrl {
+                .None
+            } else {
+                .Some(.Type(text))
+            }
+        }
+        _ => .None,
+    };
+    if action is .Some(a) {
+        out.push(a)
+    }
+    out
 }
