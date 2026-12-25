@@ -1,14 +1,192 @@
-/// Which copies a tile should load, and when. New in Bondly. Stub: the `tiers` card fills it in.
+/// Which copies a tile should load, and when. New in Bondly. Card `tiers`.
+///
+/// A look's visible span is `first..last`, with `last` exclusive. One screen is `cols * rows`
+/// tiles; the look-ahead is two screens each side. The rest of the folder waits for S copies
+/// alone, nearest first, up to the 8,192 layers of one S page.
 namespace bondcore
 
+/// The S page's 8,192 layers: the most S copies one request asks for.
+const S_MAX: u64 = 8192
+/// K1 is preloaded from this cell size, about four zoom steps before it is needed.
+const K1_FROM_PX: f32 = 256.0
+
+/// The S copy, M copy and so on, in the order the GPU pages hold them.
+priv fn rank(c: Class) -> u8 {
+    match c {
+        .S => 0u8,
+        .M => 1u8,
+        .K1 => 2u8,
+        .K2 => 3u8,
+        .Full => 4u8,
+    }
+}
+
+/// The smallest class a tile `px` across is drawn from: S up to 128, M up to 512, K1 up to
+/// 1024, K2 up to 2048, otherwise the original.
 pub fn class_for(px: f32) -> Class {
-    .S
+    if px <= 128.0 {
+        .S
+    } else if px <= 512.0 {
+        .M
+    } else if px <= 1024.0 {
+        .K1
+    } else if px <= 2048.0 {
+        .K2
+    } else {
+        .Full
+    }
 }
 
-pub fn needs(l: Look, len: u64) -> Vec<Need> {
-    Vec.new()
-}
-
+/// The smallest class held that covers `px`, else the largest class held.
 pub fn best(have: [Class], px: f32) -> Option<Class> {
-    .None
+    let want: u8 = rank(class_for(px))
+    let cover: Option<Class> = .None
+    let cover_rank: u8 = 5u8
+    let largest: Option<Class> = .None
+    let largest_rank: u8 = 0u8
+    for c in have {
+        let r: u8 = rank(c)
+        if r >= want && r < cover_rank {
+            cover = .Some(c)
+            cover_rank = r
+        }
+        if largest.is_none() || r > largest_rank {
+            largest = .Some(c)
+            largest_rank = r
+        }
+    }
+    match cover {
+        .Some(c) => Option.Some(c),
+        .None => largest,
+    }
+}
+
+/// What the screen needs now, most urgent first: visible S, visible M, two screens of M each
+/// side, S for the rest, K1 for visible tiles from 256 px, then K2 for the selected photo and
+/// its two neighbours. In the viewer the same three also get their originals. A video frees
+/// the originals and K2 first, so it asks for M copies from then on.
+pub fn needs(l: Look, len: u64) -> Vec<Need> {
+    let out: Vec<Need> = Vec.new()
+    if len == 0 {
+        return out
+    }
+    if l.viewer {
+        return viewer_needs(l, len)
+    }
+    if l.first >= l.last {
+        return out
+    }
+    let start: u64 = std.num.min<u64>(l.first, len)
+    let end: u64 = std.num.max<u64>(start, std.num.min<u64>(l.last, len))
+    let screen: u64 = if l.cols * l.rows > 0 {
+        l.cols * l.rows
+    } else {
+        1u64
+    }
+    // Visible tiles: S first, then M.
+    for i in start..end {
+        out.push(Need { index: i, class: .S })
+    }
+    for i in start..end {
+        out.push(Need { index: i, class: .M })
+    }
+    // Two screens ahead, nearest first, then two screens behind, nearest first.
+    let ahead_end: u64 = std.num.min<u64>(std.u64.saturating_add(end, screen * 2), len)
+    for i in end..ahead_end {
+        out.push(Need { index: i, class: .M })
+    }
+    let behind: u64 = std.num.min<u64>(screen * 2, start)
+    loop (k: u64 = 1) {
+        if k > behind {
+            break
+        }
+        out.push(Need { index: start - k, class: .M })
+        continue(k + 1)
+    }
+    // The rest of the folder gets S copies, nearest first and never past the S page's layers.
+    let farther: Vec<u64> = Vec.new()
+    loop (d: u64 = 1) {
+        let is_behind: bool = start >= d
+        let is_ahead: bool = len - end >= d
+        if !is_behind && !is_ahead {
+            break
+        }
+        if is_behind {
+            farther.push(start - d)
+        }
+        if is_ahead {
+            farther.push(end + d - 1)
+        }
+        continue(d + 1)
+    }
+    let visible_s: u64 = end - start
+    let room: u64 = if visible_s >= S_MAX { 0u64 } else { S_MAX - visible_s }
+    let take: u64 = std.num.min<u64>(farther.len(), room)
+    for i in 0..take {
+        out.push(Need { index: farther[i], class: .S })
+    }
+    // K1 for visible tiles once the cell reaches 256 px, from the zoom anchor outwards.
+    if l.cell_px >= K1_FROM_PX && end > start {
+        let anchor: u64 = if l.anchor < start {
+            start
+        } else if l.anchor >= end {
+            end - 1
+        } else {
+            l.anchor
+        }
+        loop (d: u64 = 0) {
+            let lo_ok: bool = anchor >= start + d
+            let hi_ok: bool = anchor + d < end
+            if !lo_ok && !hi_ok {
+                break
+            }
+            if lo_ok {
+                out.push(Need { index: anchor - d, class: .K1 })
+            }
+            if d > 0 && hi_ok {
+                out.push(Need { index: anchor + d, class: .K1 })
+            }
+            continue(d + 1)
+        }
+    }
+    // K2 for the selected photo and its two neighbours, unless a video has the memory.
+    if !l.video {
+        let cur: u64 = std.num.min<u64>(l.selected, len - 1)
+        out.push(Need { index: cur, class: .K2 })
+        if cur + 1 < len {
+            out.push(Need { index: cur + 1, class: .K2 })
+        }
+        if cur > 0 {
+            out.push(Need { index: cur - 1, class: .K2 })
+        }
+    }
+    out
+}
+
+/// The viewer's request: the current photo, then the next, then the previous, at K2 and, when
+/// no video holds the memory, at Full for 100% view.
+priv fn viewer_needs(l: Look, len: u64) -> Vec<Need> {
+    let out: Vec<Need> = Vec.new()
+    let cur: u64 = std.num.min<u64>(l.selected, len - 1)
+    let near: Vec<u64> = Vec.new()
+    near.push(cur)
+    if cur + 1 < len {
+        near.push(cur + 1)
+    }
+    if cur > 0 {
+        near.push(cur - 1)
+    }
+    if l.video {
+        for i in 0..near.len() {
+            out.push(Need { index: near[i], class: .M })
+        }
+    } else {
+        for i in 0..near.len() {
+            out.push(Need { index: near[i], class: .K2 })
+        }
+        for i in 0..near.len() {
+            out.push(Need { index: near[i], class: .Full })
+        }
+    }
+    out
 }

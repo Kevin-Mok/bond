@@ -1,0 +1,261 @@
+namespace bondcore
+
+/// A grid look: three columns of one row, 128 px cells, anchor and selection at `first`.
+priv fn glook(first: u64, last: u64) -> Look {
+    Look {
+        cell_px: 128.0,
+        cols: 3,
+        rows: 1,
+        first: first,
+        last: last,
+        anchor: first,
+        selected: first,
+        viewer: false,
+        video: false,
+    }
+}
+
+/// A viewer look on `selected`, whose folder holds `len` entries.
+priv fn vlook(selected: u64) -> Look {
+    Look {
+        cell_px: 128.0,
+        cols: 1,
+        rows: 1,
+        first: 0,
+        last: 1,
+        anchor: selected,
+        selected: selected,
+        viewer: true,
+        video: false,
+    }
+}
+
+/// The class as `S`, `M`, `K1`, `K2` or `Full`.
+priv fn tag(c: Class) -> str {
+    match c {
+        .S => "S",
+        .M => "M",
+        .K1 => "K1",
+        .K2 => "K2",
+        .Full => "Full",
+    }
+}
+
+/// `index:class,...`, so one assert reads the whole request and its order.
+priv fn pairs(v: [Need]) -> str {
+    let out: str = ""
+    for n in v {
+        if out.len > 0 {
+            out.push(",")
+        }
+        out.push("${n.index}:${tag(n.class)}")
+    }
+    out
+}
+
+/// The indices asked for at one class, in request order.
+priv fn at(v: [Need], c: Class) -> Vec<u64> {
+    let out: Vec<u64> = Vec.new()
+    for n in v {
+        if n.class == c {
+            out.push(n.index)
+        }
+    }
+    out
+}
+
+test "class_for_sizes" {
+    // Plain pixels fit in S; the exact boundary belongs to the smaller class.
+    assert class_for(1.0) is .S
+    assert class_for(128.0) is .S
+    assert class_for(128.5) is .M
+    assert class_for(129.0) is .M
+    assert class_for(512.0) is .M
+    assert class_for(513.0) is .K1
+    assert class_for(1000.0) is .K1
+    assert class_for(1024.0) is .K1
+    assert class_for(1025.0) is .K2
+    assert class_for(2048.0) is .K2
+    assert class_for(2049.0) is .Full
+}
+
+test "best_takes_the_smallest_class_that_covers" {
+    let all_classes: [Class] = [Class.S, Class.M, Class.K1, Class.K2, Class.Full]
+    assert best(all_classes, 100.0) == Option.Some(Class.S)
+    assert best(all_classes, 300.0) == Option.Some(Class.M)
+    assert best(all_classes, 700.0) == Option.Some(Class.K1)
+    assert best(all_classes, 1500.0) == Option.Some(Class.K2)
+    assert best(all_classes, 9000.0) == Option.Some(Class.Full)
+    // With no S copy on the GPU, an M copy is the smallest one that covers 100 px.
+    assert best([Class.M, Class.K1], 100.0) == Option.Some(Class.M)
+}
+
+test "best_falls_back_to_the_largest_present" {
+    // Nothing covers 3000 px, so the sharpest copy held is the answer.
+    assert best([Class.S, Class.M], 3000.0) == Option.Some(Class.M)
+    assert best([Class.S], 2048.0) == Option.Some(Class.S)
+    assert best([Class.K1, Class.M], 600.0) == Option.Some(Class.K1)
+}
+
+test "best_of_nothing_is_none" {
+    let nothing: Vec<Class> = Vec.new()
+    assert best(nothing.view_of(), 128.0) is .None
+}
+
+test "request_asks_visible_then_ahead_then_behind" {
+    // Ported from Fondly's `state.rs`, `request_asks_visible_then_ahead_then_behind`; the
+    // look-ahead is two screens now. One screen is `cols * rows`, three tiles here.
+    let v = needs(glook(8, 11), 20)
+    assert v.len() == 38
+    assert pairs(v) == "8:S,9:S,10:S,8:M,9:M,10:M,11:M,12:M,13:M,14:M,15:M,16:M,7:M,6:M,5:M,4:M,3:M,2:M,7:S,11:S,6:S,12:S,5:S,13:S,4:S,14:S,3:S,15:S,2:S,16:S,1:S,17:S,0:S,18:S,19:S,8:K2,9:K2,7:K2"
+    // Visible first, then one screen ahead nearest first, then one screen behind.
+    assert at(v, .M) == [8u64, 9, 10, 11, 12, 13, 14, 15, 16, 7, 6, 5, 4, 3, 2]
+}
+
+test "request_skips_jobs_whose_exact_slot_exists" {
+    // Ported from `state.rs`. A slot is the pair of an index and a class, so the same index
+    // may be asked for at two classes but never twice at one.
+    let v = needs(glook(0, 3), 7)
+    for i in 0..v.len() {
+        for j in i + 1..v.len() {
+            assert !(v[i].index == v[j].index && v[i].class == v[j].class)
+        }
+    }
+}
+
+test "request_viewer_asks_current_next_previous_and_the_original_when_zoomed" {
+    // Ported from `state.rs`. The viewer asks for the current photo, then the next, then the
+    // previous, at K2 and again at Full for 100% view.
+    assert pairs(needs(vlook(2), 5)) == "2:K2,3:K2,1:K2,2:Full,3:Full,1:Full"
+    // The last photo has no next, the first has no previous.
+    assert pairs(needs(vlook(4), 5)) == "4:K2,3:K2,4:Full,3:Full"
+    assert pairs(needs(vlook(0), 5)) == "0:K2,1:K2,0:Full,1:Full"
+}
+
+test "request_after_a_zoom_step_asks_for_a_sharper_thumb" {
+    // Ported from `state.rs`. K1 is preloaded from 256 px per tile, four zoom steps before
+    // it is needed; below that, the S and M copies are enough.
+    let l = glook(0, 1)
+    assert at(needs(l, 3), .K1).len() == 0
+    l.cell_px = 288.0
+    assert at(needs(l, 3), .K1) == [0u64]
+}
+
+test "grid_loading_stops_ahead_while_off_screen_bytes_are_over_budget" {
+    // Ported from `state.rs`. The look-ahead stops after two screens each way; the rest of
+    // the folder waits for S copies only.
+    let v = needs(glook(8, 11), 20)
+    assert at(v, .M) == [8u64, 9, 10, 11, 12, 13, 14, 15, 16, 7, 6, 5, 4, 3, 2]
+    assert !at(v, .M).contains(17u64)
+    assert !at(v, .M).contains(1u64)
+}
+
+test "second_request_does_not_re_ask_for_tiles_evicted_by_the_budget" {
+    // Ported from `state.rs`. A second request for the same look asks for exactly the same
+    // pairs, and the S copies stop at the 8,192 nearest.
+    let v = needs(glook(60, 63), 140)
+    let again = needs(glook(60, 63), 140)
+    assert pairs(v) == pairs(again)
+    // 140 S copies, 3 visible M copies, 6 ahead and 6 behind, and the selected K2 trio.
+    assert v.len() == 158
+    assert at(v, .S).len() == 140
+}
+
+test "other_files_ask_for_no_preview" {
+    // Ported from `state.rs`. Fondly dropped `Kind.Other` entries before asking; `needs` only
+    // sees indices, so the app passes `len` as the count of showable entries and nothing at
+    // or past `len` may be asked for.
+    let v = needs(glook(0, 3), 3)
+    for n in v {
+        assert n.index < 3
+    }
+    assert pairs(needs(vlook(2), 3)) == "2:K2,1:K2,2:Full,1:Full"
+    assert needs(glook(0, 3), 0).len() == 0
+}
+
+test "a_plain_list_asks_for_no_previews" {
+    // Ported from `state.rs`. Fondly's list without previews asks for nothing. Here that
+    // look shows no visible span, and an empty span outside the viewer asks for nothing.
+    assert needs(glook(5, 5), 20).len() == 0
+    assert needs(glook(5, 4), 20).len() == 0
+    assert needs(glook(0, 3), 0).len() == 0
+}
+
+test "needs_gives_no_k2_or_full_when_video_is_true" {
+    // A video frees the originals and K2 first, so its look asks for M copies alone.
+    let v = vlook(2)
+    v.video = true
+    let viewer = needs(v, 5)
+    assert at(viewer, .K2).len() == 0
+    assert at(viewer, .Full).len() == 0
+    assert pairs(viewer) == "2:M,3:M,1:M"
+    let g = glook(8, 11)
+    g.video = true
+    let grid = needs(g, 20)
+    assert at(grid, .K2).len() == 0
+    assert at(grid, .Full).len() == 0
+    assert at(grid, .M) == [8u64, 9, 10, 11, 12, 13, 14, 15, 16, 7, 6, 5, 4, 3, 2]
+}
+
+test "needs_asks_s_for_the_whole_folder_up_to_8192_nearest" {
+    // The S page holds 8,192 layers, so the rest of the folder is asked for nearest first
+    // and then stops.
+    let v = needs(glook(0, 3), 9000)
+    let s = at(v, .S)
+    assert s.len() == 8192
+    assert s[0] == 0u64
+    assert s[1] == 1u64
+    assert s[2] == 2u64
+    assert s[8191] == 8191u64
+    assert !s.contains(8192u64)
+    assert v.len() == 8203
+}
+
+test "needs_puts_s_then_m_for_visible_tiles" {
+    // S first for every visible tile, then M for every visible tile.
+    let v = needs(glook(8, 11), 20)
+    assert pairs(v.slice(0, 6)) == "8:S,9:S,10:S,8:M,9:M,10:M"
+}
+
+test "needs_asks_k2_for_the_selected_photo_and_its_two_neighbours" {
+    let middle = glook(0, 3)
+    middle.selected = 5
+    assert at(needs(middle, 10), .K2) == [5u64, 6, 4]
+    let last = glook(0, 3)
+    last.selected = 9
+    assert at(needs(last, 10), .K2) == [9u64, 8]
+    let first = glook(0, 3)
+    first.selected = 0
+    assert at(needs(first, 10), .K2) == [0u64, 1]
+    assert at(needs(glook(0, 3), 1), .K2) == [0u64]
+}
+
+test "needs_clamps_a_look_to_the_folder_length" {
+    let v = needs(glook(0, 3), 2)
+    assert pairs(v) == "0:S,1:S,0:M,1:M,0:K2,1:K2"
+}
+
+test "needs_k1_nearest_the_anchor_first" {
+    // The tile under the pointer, or the selected tile, is the zoom anchor: K1 is asked for
+    // from it outwards, the lower index first at the same distance.
+    let l = Look {
+        cell_px: 300.0,
+        cols: 6,
+        rows: 1,
+        first: 4,
+        last: 10,
+        anchor: 7,
+        selected: 4,
+        viewer: false,
+        video: false,
+    }
+    let v = needs(l, 12)
+    assert at(v, .K1) == [7u64, 6, 8, 5, 9, 4]
+    // K1 comes after the S and M copies, and before the selected photo's K2 trio.
+    assert pairs(v.slice(v.len() - 3, v.len())) == "4:K2,5:K2,3:K2"
+    // From 256 px per tile, and not one pixel sooner.
+    l.cell_px = 255.0
+    assert at(needs(l, 12), .K1).len() == 0
+    l.cell_px = 512.0
+    assert at(needs(l, 12), .K1).len() == 6
+}
