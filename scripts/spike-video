@@ -105,6 +105,13 @@ shot() { # index
     return 0
 }
 
+# The app has finished when its process is gone or its run clock stopped (the `end` line). A
+# sample after either would land on a closed window, so sampling stops there instead of counting
+# the desktop as a blank frame.
+ended() {
+    ! kill -0 "$pid" 2>/dev/null || grep -q '^end t=' "$out/app.log" 2>/dev/null
+}
+
 # 6. Sample the video area's spread: a flat colour is a blank sample. The halfway picture and the
 #    clip's moving test pattern both have a wide spread.
 stddev() { # png w h
@@ -125,12 +132,22 @@ while :; do
     now_ms=$((( $(date +%s%N) - t0) / 1000000))
     due_ms=$((n * 1000 - 300))
     [ "$due_ms" -gt "$now_ms" ] && sleep "$(awk -v ms="$((due_ms - now_ms))" 'BEGIN{printf "%.3f", ms/1000}')"
+    # The app can stop itself while this sample waits, so check before touching keys or screen.
+    ended && break
     [ "$n" -eq 4 ] && key_at 4000 Right
     [ "$n" -eq 10 ] && key_at 10000 f
     [ "$n" -eq 18 ] && key_at 18000 space
     [ "$n" -eq 26 ] && key_at 26000 Up
     [ "$n" -eq 15 ] && gpu_during=$(gpu)
+    # A key retry can take seconds; recheck before the capture for the same reason.
+    ended && break
     if read -r ww wh < <(shot "$n"); then
+        # The app may have finished during the capture itself. That frame is not evidence of the
+        # video, so drop it rather than gate a closed window.
+        if ended; then
+            rm -f "$out/shots/$(printf '%03d' "$n").png"
+            break
+        fi
         shots=$((shots + 1))
         vh=$(( ${wh:-0} - 44 ))
         [ "$vh" -gt 16 ] || vh=${wh:-0}
@@ -157,8 +174,8 @@ while :; do
         [ "$n" -eq 7 ] && cp "$f" "$out/bar.png" 2>/dev/null || true
         [ "$n" -eq 20 ] && cp "$f" "$out/shot.png" 2>/dev/null || true
     fi
-    # Twenty-eight samples: the app stops itself at 30 s, and a sample after that would catch
-    # a closed window rather than the video.
+    # Twenty-eight samples at most: the app stops itself at 30 s, and `ended` above stops the
+    # run early if it finishes sooner.
     [ "$n" -ge 28 ] && break
 done
 
