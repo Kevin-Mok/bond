@@ -1,0 +1,483 @@
+namespace bondcore
+
+/// Writes a file of `bytes` zero bytes under `root`.
+priv fn file(root: str, name: str, bytes: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_atomic(std.path.join(root, name), Vec.filled(bytes, 0u8))?
+}
+
+/// Makes a folder under `root` and answers its path.
+priv fn dir(root: str, name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path: str = std.path.join(root, name)
+    std.sys.Fs.make_dir_all(path.clone())?
+    path
+}
+
+/// Sets a folder's own modification time, in seconds since the epoch.
+priv fn set_dir_mtime(path: str, secs: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.set_times(path, std.sys.FileTime.Omit, std.sys.FileTime.At {
+        value: std.time.Timestamp { ns: secs.to_i64() * 1_000_000_000 },
+    })?
+}
+
+/// The names in order, so one assert reads the whole listing.
+priv fn names(entries: [Entry]) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for i in 0..entries.len() {
+        out.push(entries[i].name.clone())
+    }
+    out
+}
+
+/// The paths in order.
+priv fn paths(entries: [Entry]) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for i in 0..entries.len() {
+        out.push(entries[i].path.clone())
+    }
+    out
+}
+
+/// `list_with` no longer hides anything: Fondly's `list` filter for `Kind.Other` lives here, in
+/// the caller that keeps only media, the way the grid and the mosaic list do.
+priv fn media(entries: Vec<Entry>) -> Vec<Entry> {
+    let out: Vec<Entry> = Vec.new()
+    for e in entries {
+        if !(e.kind is Kind.Other) {
+            out.push(e.clone())
+        }
+    }
+    out
+}
+
+/// The entry called `name`, or a failing test.
+priv fn one(entries: [Entry], name: str) -> Entry fails { std.NotFound } {
+    for i in 0..entries.len() {
+        if entries[i].name == name {
+            return entries[i].clone()
+        }
+    }
+    fail std.NotFound {}
+}
+
+test "filename_date_beats_mtime" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("date")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        file(root, "20230615_120000.jpg", 4)?
+        file(root, "2023-06-15 12-00-00.jpg", 4)?
+        file(root, "IMG_20230615120000.png", 4)?
+        let (_folders, entries) = list_with(root.clone(), Sort.NameAsc, false)
+
+        // 2023-06-15T12:00:00Z
+        let want: i64 = 1_686_830_400
+        for name in [
+            "20230615_120000.jpg",
+            "2023-06-15 12-00-00.jpg",
+            "IMG_20230615120000.png",
+        ] {
+            let e: Entry = one(entries, name)?
+            assert e.taken == want
+            assert e.taken != e.mtime
+        }
+    }
+}
+
+test "impossible_filename_date_falls_back_to_mtime" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("impossible")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        file(root, "20251345_235959.jpg", 4)?
+        file(root, "20230229_120000.jpg", 4)?
+        let (_folders, entries) = list_with(root.clone(), Sort.NameAsc, false)
+        for name in ["20251345_235959.jpg", "20230229_120000.jpg"] {
+            let e: Entry = one(entries, name)?
+            assert e.taken == e.mtime
+        }
+    }
+}
+
+test "mixed_case_extensions" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("ext")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        file(root, "a.JPG", 3)?
+        file(root, "b.JpEg", 3)?
+        file(root, "c.Mp4", 3)?
+        file(root, "d.HeIf", 3)?
+        file(root, "e.MOV", 3)?
+        file(root, "notes.txt", 3)?
+        file(root, ".hidden.jpg", 3)?
+        dir(root, "folder.jpg")?
+        let (folders, all) = list_with(root.clone(), Sort.NameAsc, false)
+        let entries: Vec<Entry> = media(all)
+
+        assert names(entries) == ["a.JPG", "b.JpEg", "c.Mp4", "d.HeIf", "e.MOV"]
+        assert one(entries, "a.JPG")?.kind is Kind.Image
+        assert one(entries, "b.JpEg")?.kind is Kind.Image
+        assert one(entries, "c.Mp4")?.kind is Kind.Video
+        assert one(entries, "d.HeIf")?.kind is Kind.Image
+        assert one(entries, "e.MOV")?.kind is Kind.Video
+        assert folders.len() == 1
+        assert folders[0].path.ends_with("folder.jpg")
+        assert one(entries, "a.JPG")?.size == 3
+    }
+}
+
+test "number_order" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("order")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        for name in ["10.jpg", "2.jpg", "1.jpg", "100.jpg", "2a.jpg"] {
+            file(root, name, 1)?
+        }
+        let (_folders, all) = list_with(root.clone(), Sort.NameAsc, false)
+        let entries: Vec<Entry> = media(all)
+        assert names(entries) == ["1.jpg", "2.jpg", "2a.jpg", "10.jpg", "100.jpg"]
+    }
+}
+
+test "folder_name_with_trailing_space" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("space")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let inner: str = dir(root, "Spring Trip ")?
+        file(inner.clone(), "a.jpg", 1)?
+        let (folders, _entries) = list_with(root.clone(), Sort.NameAsc, false)
+        assert folders.len() == 1
+        let leaf: str = std.path.file_name_in(std.path.host_flavor(), folders[0].path) ?? ""
+        assert leaf == "Spring Trip "
+
+        let (_inner_folders, inner_entries) = list_with(inner, Sort.NameAsc, false)
+        assert names(inner_entries) == ["a.jpg"]
+    }
+}
+
+test "missing_directory_is_an_error" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("missing")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let gone: str = std.path.join(root, "nope")
+        // The Blood signatures return no error, so a folder that cannot be read lists as empty
+        // rather than as a partial listing.
+        let (folders, entries) = list_with(gone.clone(), Sort.NameAsc, false)
+        assert folders.is_empty()
+        assert entries.is_empty()
+        assert bookmarks(gone).is_empty()
+    }
+}
+
+test "date_desc_sorts_newest_first" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("desc")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        file(root, "a_20230101_000000.jpg", 1)?
+        file(root, "b_20240101_000000.jpg", 1)?
+        file(root, "c_20220101_000000.jpg", 1)?
+        file(root, "d_20230101_000000_2.jpg", 1)?
+        file(root, "d_20230101_000000_10.jpg", 1)?
+        let (_folders, all) = list_with(root.clone(), Sort.DateDesc, false)
+        let entries: Vec<Entry> = media(all)
+        assert names(entries) == [
+            "b_20240101_000000.jpg",
+            "a_20230101_000000.jpg",
+            "d_20230101_000000_2.jpg",
+            "d_20230101_000000_10.jpg",
+            "c_20220101_000000.jpg",
+        ]
+    }
+}
+
+test "list_folder_entries_come_first_in_natural_order" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("folders-order")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        dir(root, "10")?
+        dir(root, "2")?
+        file(root, "a.jpg", 1)?
+        for sort in [Sort.NameAsc, Sort.DateDesc] {
+            let (folders, files) = list_with(root.clone(), sort, false)
+            // Natural order, the order the folder tile list and the sidebar both use.
+            assert names(folders) == ["2", "10"]
+            assert names(files) == ["a.jpg"]
+            let shown: Vec<Entry> = shown_entries(true, folders, files)
+            assert names(shown) == ["2", "10", "a.jpg"]
+        }
+    }
+}
+
+test "list_folder_entry_has_kind_size_and_mtime" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("folder-meta")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let album: str = dir(root, "album")?
+        file(album.clone(), "a.jpg", 3)?
+        set_dir_mtime(album.clone(), 1_600_000_100)?
+
+        let (folders, _files) = list_with(root.clone(), Sort.NameAsc, false)
+        let e: Entry = one(folders, "album")?
+        assert e.kind is Kind.Folder
+        assert e.size == 0
+        assert e.mtime == 1_600_000_100
+        assert e.taken == e.mtime
+        assert e.path == album
+    }
+}
+
+test "list_folder_named_like_a_photo_is_still_a_folder" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("folder-photo-name")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        dir(root, "photo.jpg")?
+        file(root, "photo.png", 2)?
+
+        let (folders, files) = list_with(root.clone(), Sort.NameAsc, false)
+        assert names(folders) == ["photo.jpg"]
+        assert one(folders, "photo.jpg")?.kind is Kind.Folder
+        assert names(files) == ["photo.png"]
+    }
+}
+
+test "list_folder_paths_match_the_full_listing" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("folder-paths")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let alpha: str = dir(root, "Alpha")?
+        let beta: str = dir(root, "beta")?
+        file(root, "1.jpg", 1)?
+
+        for sort in [Sort.NameAsc, Sort.DateDesc] {
+            let (folders, files) = list_with(root.clone(), sort, false)
+            let listed: Vec<str> = paths(folders)
+            assert listed.len() == 2
+            assert listed.contains(alpha.clone()) && listed.contains(beta.clone())
+            assert names(files) == ["1.jpg"]
+        }
+    }
+}
+
+test "bookmarks_decode_and_skip" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bookmarks")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let pictures: str = dir(root, "Spring Trip ")?
+        let plain: str = dir(root, "Plain")?
+        let book: str = std.path.join(root, "bookmarks")
+        let gone: str = std.path.join(root, "missing")
+        let body: str = ""
+        body.push("file://")
+        body.push(pictures.replace(" ", "%20"))
+        body.push(" Label\n")
+        body.push("file://")
+        body.push(plain.clone())
+        body.push("\n")
+        body.push("smb://server/share Network\n")
+        body.push("file://")
+        body.push(gone)
+        body.push(" Gone\n")
+        std.sys.Fs.write_atomic(book, body)?
+
+        let found: Vec<(str, str)> = bookmarks(book)
+        assert found.len() == 2
+        assert found[0].0 == "Label"
+        assert found[0].1 == pictures
+        assert found[1].0 == "Plain"
+        assert found[1].1 == plain
+    }
+}
+
+test "parsing_keeps_a_bookmark_whose_folder_is_missing" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("parse")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let book: str = std.path.join(root, "bookmarks")
+        let gone: str = std.path.join(root, "Gone")
+        let body: str = ""
+        body.push("file://")
+        body.push(gone.clone())
+        body.push(" Gone\n")
+        std.sys.Fs.write_atomic(book, body)?
+
+        // Parsing touches no bookmarked folder, so it still returns this one.
+        let parsed: Vec<(str, str)> = parse_bookmarks(book)
+        assert parsed.len() == 1
+        assert parsed[0].0 == "Gone"
+        assert parsed[0].1 == gone
+        assert missing_bookmark(gone)
+        assert !missing_bookmark(root)
+    }
+}
+
+test "sort_by_size_largest_first_and_smallest_last" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("sort-size")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        file(root, "a.jpg", 30)?
+        file(root, "b.jpg", 10)?
+        file(root, "c.jpg", 20)?
+        file(root, "d.jpg", 20)?
+
+        let (_folders, all) = list_with(root.clone(), Sort.SizeDesc, false)
+        let desc: Vec<Entry> = media(all)
+        assert names(desc) == ["a.jpg", "c.jpg", "d.jpg", "b.jpg"]
+
+        let (_folders, all) = list_with(root.clone(), Sort.SizeAsc, false)
+        let asc: Vec<Entry> = media(all)
+        assert names(asc) == ["b.jpg", "c.jpg", "d.jpg", "a.jpg"]
+    }
+}
+
+test "sort_by_type_images_before_videos_then_extension" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("sort-type")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        file(root, "b.mp4", 1)?
+        file(root, "z.jpg", 1)?
+        file(root, "y.png", 1)?
+        file(root, "a.PNG", 1)?
+
+        let (_folders, all) = list_with(root.clone(), Sort.TypeAsc, false)
+        let asc: Vec<Entry> = media(all)
+        assert names(asc) == ["z.jpg", "a.PNG", "y.png", "b.mp4"]
+
+        // Kind and extension reverse; the name stays ascending.
+        let (_folders, all) = list_with(root.clone(), Sort.TypeDesc, false)
+        let desc: Vec<Entry> = media(all)
+        assert names(desc) == ["b.mp4", "a.PNG", "y.png", "z.jpg"]
+    }
+}
+
+test "list_full_shows_every_file_type" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("every-type")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        file(root, "a.jpg", 1)?
+        file(root, "b.zip", 1)?
+        file(root, "c.md", 1)?
+        file(root, "Makefile", 1)?
+        let (folders, entries) = list_with(root.clone(), Sort.NameAsc, false)
+
+        assert folders.is_empty()
+        assert names(entries) == ["Makefile", "a.jpg", "b.zip", "c.md"]
+        assert one(entries, "a.jpg")?.kind is Kind.Image
+        assert one(entries, "b.zip")?.kind is Kind.Other
+        assert one(entries, "c.md")?.kind is Kind.Other
+        assert one(entries, "Makefile")?.kind is Kind.Other
+    }
+}
+
+test "links_are_listed_as_what_they_point_to" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("links")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        dir(root, "album")?
+        file(root, "a.jpg", 1)?
+        std.sys.Fs.symlink(std.path.join(root, "album"), std.path.join(root, "z-album"))?
+        std.sys.Fs.symlink(std.path.join(root, "a.jpg"), std.path.join(root, "b.jpg"))?
+        std.sys.Fs.symlink(std.path.join(root, "gone"), std.path.join(root, "broken"))?
+        let (folders, entries) = list_with(root.clone(), Sort.NameAsc, false)
+        assert names(folders) == ["album", "z-album"]
+        assert names(entries) == ["a.jpg", "b.jpg"]
+    }
+}
+
+test "list_stays_media_only" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("media-only")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        dir(root, "album")?
+        file(root, "a.jpg", 1)?
+        file(root, "b.zip", 1)?
+        file(root, "c.md", 1)?
+        file(root, "Makefile", 1)?
+        let (folders, all) = list_with(root.clone(), Sort.NameAsc, false)
+        let entries: Vec<Entry> = media(all)
+
+        assert names(folders) == ["album"]
+        assert names(entries) == ["a.jpg"]
+        for e in entries {
+            assert !(e.kind is Kind.Other)
+        }
+    }
+}
+
+test "hidden_files_show_only_when_asked" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("hidden")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        dir(root, ".config")?
+        file(root, ".env", 1)?
+        file(root, ".secret.jpg", 1)?
+        file(root, "a.jpg", 1)?
+
+        let (folders, entries) = list_with(root.clone(), Sort.NameAsc, false)
+        assert folders.is_empty()
+        assert names(entries) == ["a.jpg"]
+
+        let (folders, entries) = list_with(root.clone(), Sort.NameAsc, true)
+        assert names(folders) == [".config"]
+        assert names(entries) == [".env", ".secret.jpg", "a.jpg"]
+        assert one(entries, ".env")?.kind is Kind.Other
+        assert one(entries, ".secret.jpg")?.kind is Kind.Image
+    }
+}
+
+test "created_date_is_read" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("created")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        file(root, "a.jpg", 1)?
+        let (_folders, entries) = list_with(root.clone(), Sort.NameAsc, false)
+        let e: Entry = one(entries, "a.jpg")?
+        // `std.sys.Fs` states no birth time on Linux, so a listing records none there. Where the
+        // file system does record one, it is seconds since the epoch, about the file's mtime.
+        match e.created {
+            .Some(c) => {
+                assert c > 0
+                if c > e.mtime {
+                    assert c - e.mtime <= 2
+                } else {
+                    assert e.mtime - c <= 2
+                }
+            },
+            .None => (),
+        }
+    }
+}
+
+test "sort_by_name_backwards" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("sort-name")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        for name in ["10.jpg", "2.jpg", "1.jpg"] {
+            file(root, name, 1)?
+        }
+        let (_folders, all) = list_with(root.clone(), Sort.NameAsc, false)
+        let asc: Vec<Entry> = media(all)
+        assert names(asc) == ["1.jpg", "2.jpg", "10.jpg"]
+
+        let (_folders, all) = list_with(root.clone(), Sort.NameDesc, false)
+        let desc: Vec<Entry> = media(all)
+        assert names(desc) == ["10.jpg", "2.jpg", "1.jpg"]
+    }
+}
