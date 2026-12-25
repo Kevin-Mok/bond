@@ -1,8 +1,279 @@
-/// Sorting, ported from Fondly's `src/sorting.rs`. Stub: the `sorting` card fills it in.
+/// Sorting, ported from Fondly's `src/sorting.rs`. Card `sorting`.
 namespace bondcore
 
+/// Orders folders, which always come before files.
 pub fn sort_folders(mut v: Vec<Entry>, sort: Sort) {
+    match sort {
+        // NameDesc reverses the name order, the only sort that reverses folders.
+        .NameDesc => v.sort_by(|a: Entry, b: Entry| -> Ordering {
+            natural_cmp(b.name, a.name).then(a.path.cmp(b.path))
+        }),
+        .ModifiedDesc => v.sort_by(|a: Entry, b: Entry| -> Ordering {
+            b.mtime
+                .cmp(a.mtime)
+                .then(natural_cmp(a.name, b.name))
+                .then(a.path.cmp(b.path))
+        }),
+        .ModifiedAsc => v.sort_by(|a: Entry, b: Entry| -> Ordering {
+            a.mtime
+                .cmp(b.mtime)
+                .then(natural_cmp(a.name, b.name))
+                .then(a.path.cmp(b.path))
+        }),
+        .CreatedDesc | .CreatedAsc => {
+            let desc = sort is .CreatedDesc
+            v.sort_by(|a: Entry, b: Entry| -> Ordering {
+                created_cmp(a.created, b.created, desc)
+                    .then(natural_cmp(a.name, b.name))
+                    .then(a.path.cmp(b.path))
+            })
+        },
+        // Every other sort keeps the folders in name order, still first.
+        _ => v.sort_by(|a: Entry, b: Entry| -> Ordering {
+            natural_cmp(a.name, b.name).then(a.path.cmp(b.path))
+        }),
+    }
 }
 
+/// Orders the files of one folder.
 pub fn sort_files(mut v: Vec<Entry>, sort: Sort) {
+    match sort {
+        .NameAsc => v.sort_by(|a: Entry, b: Entry| -> Ordering {
+            natural_cmp(a.name, b.name).then(a.path.cmp(b.path))
+        }),
+        .NameDesc => v.sort_by(|a: Entry, b: Entry| -> Ordering {
+            natural_cmp(b.name, a.name).then(a.path.cmp(b.path))
+        }),
+        // DateDesc: newest taken first, then by name. DateAsc is the other way.
+        .DateDesc => v.sort_by(|a: Entry, b: Entry| -> Ordering {
+            b.taken
+                .cmp(a.taken)
+                .then(natural_cmp(a.name, b.name))
+                .then(a.path.cmp(b.path))
+        }),
+        .DateAsc => v.sort_by(|a: Entry, b: Entry| -> Ordering {
+            a.taken
+                .cmp(b.taken)
+                .then(natural_cmp(a.name, b.name))
+                .then(a.path.cmp(b.path))
+        }),
+        .SizeDesc => v.sort_by(|a: Entry, b: Entry| -> Ordering {
+            b.size
+                .cmp(a.size)
+                .then(natural_cmp(a.name, b.name))
+                .then(a.path.cmp(b.path))
+        }),
+        .SizeAsc => v.sort_by(|a: Entry, b: Entry| -> Ordering {
+            a.size
+                .cmp(b.size)
+                .then(natural_cmp(a.name, b.name))
+                .then(a.path.cmp(b.path))
+        }),
+        // TypeAsc: images before videos, then the lowercase extension, then the name.
+        .TypeAsc => v.sort_by(|a: Entry, b: Entry| -> Ordering {
+            kind_rank(a.kind)
+                .cmp(kind_rank(b.kind))
+                .then(ext_of(a.name).cmp(ext_of(b.name)))
+                .then(natural_cmp(a.name, b.name))
+                .then(a.path.cmp(b.path))
+        }),
+        // TypeDesc reverses kind and extension, and keeps the name ascending.
+        .TypeDesc => v.sort_by(|a: Entry, b: Entry| -> Ordering {
+            kind_rank(b.kind)
+                .cmp(kind_rank(a.kind))
+                .then(ext_of(b.name).cmp(ext_of(a.name)))
+                .then(natural_cmp(a.name, b.name))
+                .then(a.path.cmp(b.path))
+        }),
+        // The list's date columns read the file's own dates, never the name's.
+        .ModifiedDesc => v.sort_by(|a: Entry, b: Entry| -> Ordering {
+            b.mtime
+                .cmp(a.mtime)
+                .then(natural_cmp(a.name, b.name))
+                .then(a.path.cmp(b.path))
+        }),
+        .ModifiedAsc => v.sort_by(|a: Entry, b: Entry| -> Ordering {
+            a.mtime
+                .cmp(b.mtime)
+                .then(natural_cmp(a.name, b.name))
+                .then(a.path.cmp(b.path))
+        }),
+        .CreatedDesc | .CreatedAsc => {
+            let desc = sort is .CreatedDesc
+            v.sort_by(|a: Entry, b: Entry| -> Ordering {
+                created_cmp(a.created, b.created, desc)
+                    .then(natural_cmp(a.name, b.name))
+                    .then(a.path.cmp(b.path))
+            })
+        },
+        // The Ext column is A to Z by extension alone, not photos first.
+        .ExtAsc => v.sort_by(|a: Entry, b: Entry| -> Ordering {
+            ext_cmp(sort_ext(a), sort_ext(b), false)
+                .then(natural_cmp(a.name, b.name))
+                .then(a.path.cmp(b.path))
+        }),
+        .ExtDesc => v.sort_by(|a: Entry, b: Entry| -> Ordering {
+            ext_cmp(sort_ext(a), sort_ext(b), true)
+                .then(natural_cmp(a.name, b.name))
+                .then(a.path.cmp(b.path))
+        }),
+    }
+}
+
+/// Images before videos, so a Type sort starts with the photos. Folders never reach it.
+priv fn kind_rank(kind: Kind) -> u8 {
+    match kind {
+        .Image => 0u8,
+        .Video => 1u8,
+        .Other => 2u8,
+        .Folder => 3u8,
+    }
+}
+
+/// The lowercase extension a file carries, without the dot: empty for no dot, a dotfile, or
+/// nothing after the dot.
+priv fn ext_of(name: str) -> str {
+    let at: u64 = std.text.rfind(name, ".") ?? return ""
+    if at == 0 || at + 1 >= name.len {
+        return ""
+    }
+    std.text.ascii_lower_str(name[at + 1..name.len].clone())
+}
+
+/// The Ext column's text: a folder has no extension.
+priv fn sort_ext(e: Entry) -> str {
+    if e.kind is .Folder {
+        return ""
+    }
+    ext_of(e.name)
+}
+
+/// Newest or oldest first, and a date the file system does not record comes last both ways.
+priv fn created_cmp(a: Option<i64>, b: Option<i64>, desc: bool) -> Ordering {
+    match (a, b) {
+        (.Some(x), .Some(y)) => if desc { y.cmp(x) } else { x.cmp(y) },
+        (.Some(_), .None) => Ordering.Less,
+        (.None, .Some(_)) => Ordering.Greater,
+        (.None, .None) => Ordering.Equal,
+    }
+}
+
+/// A to Z or Z to A by extension, and a name without one comes last both ways.
+priv fn ext_cmp(a: str, b: str, desc: bool) -> Ordering {
+    if a.len == 0 {
+        if b.len == 0 { Ordering.Equal } else { Ordering.Greater }
+    } else if b.len == 0 {
+        Ordering.Less
+    } else if desc {
+        b.cmp(a)
+    } else {
+        a.cmp(b)
+    }
+}
+
+/// Compare digit runs as numbers, so `2.jpg` sorts before `10.jpg`.
+priv fn natural_cmp(a: str, b: str) -> Ordering {
+    loop (i: u64 = 0, j: u64 = 0) {
+        if i >= a.len && j >= b.len {
+            break Ordering.Equal
+        } else if i >= a.len {
+            break Ordering.Less
+        } else if j >= b.len {
+            break Ordering.Greater
+        }
+        let ca: u8 = a.byte(i)
+        let cb: u8 = b.byte(j)
+        if std.text.is_ascii_digit(ca) && std.text.is_ascii_digit(cb) {
+            let ae: u64 = digit_end(a, i)
+            let be: u64 = digit_end(b, j)
+            let an: u64 = zero_end(a, i, ae)
+            let bn: u64 = zero_end(b, j, be)
+            let la: u64 = ae - an
+            let lb: u64 = be - bn
+            if la != lb {
+                break la.cmp(lb)
+            }
+            let ord: Ordering = digits_cmp(a, an, b, bn, la)
+            if !(ord is Ordering.Equal) {
+                break ord
+            }
+            continue(ae, be)
+        } else {
+            let ae: u64 = chunk_end(a, i)
+            let be: u64 = chunk_end(b, j)
+            let ord: Ordering = chunk_cmp(a, i, ae, b, j, be)
+            if !(ord is Ordering.Equal) {
+                break ord
+            }
+            continue(ae, be)
+        }
+    }
+}
+
+priv fn digits_cmp(a: str, ai: u64, b: str, bi: u64, n: u64) -> Ordering {
+    loop (k: u64 = 0) {
+        if k >= n {
+            break Ordering.Equal
+        }
+        let da: u8 = a.byte(ai + k)
+        let db: u8 = b.byte(bi + k)
+        if da < db {
+            break Ordering.Less
+        } else if da > db {
+            break Ordering.Greater
+        }
+        continue(k + 1)
+    }
+}
+
+priv fn chunk_cmp(a: str, ai: u64, ae: u64, b: str, bi: u64, be: u64) -> Ordering {
+    loop (k: u64 = 0) {
+        let na: u64 = ae - ai
+        let nb: u64 = be - bi
+        if k >= na && k >= nb {
+            break Ordering.Equal
+        } else if k >= na {
+            break Ordering.Less
+        } else if k >= nb {
+            break Ordering.Greater
+        }
+        let da: u8 = a.byte(ai + k)
+        let db: u8 = b.byte(bi + k)
+        if da < db {
+            break Ordering.Less
+        } else if da > db {
+            break Ordering.Greater
+        }
+        continue(k + 1)
+    }
+}
+
+/// One past the last digit at or after `from`.
+priv fn digit_end(s: str, from: u64) -> u64 {
+    loop (i: u64 = from) {
+        if i >= s.len || !std.text.is_ascii_digit(s.byte(i)) {
+            break i
+        }
+        continue(i + 1)
+    }
+}
+
+/// One past the chunk of non-digits at or after `from`.
+priv fn chunk_end(s: str, from: u64) -> u64 {
+    loop (i: u64 = from) {
+        if i >= s.len || std.text.is_ascii_digit(s.byte(i)) {
+            break i
+        }
+        continue(i + 1)
+    }
+}
+
+/// The first digit after the leading zeros, keeping at least one digit.
+priv fn zero_end(s: str, from: u64, to: u64) -> u64 {
+    loop (i: u64 = from) {
+        if i + 1 < to && s.byte(i) == 48u8 {
+            continue(i + 1)
+        }
+        break i
+    }
 }

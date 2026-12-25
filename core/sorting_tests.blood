@@ -1,0 +1,88 @@
+namespace bondcore
+
+priv fn entry(name: str, kind: Kind, mtime: i64, taken: i64, created: Option<i64>) -> Entry {
+    Entry {
+        path: name.clone(),
+        name: name.clone(),
+        kind: kind,
+        mtime: mtime,
+        taken: taken,
+        size: 1,
+        created: created,
+    }
+}
+
+/// The names in order, joined with commas, so one assert reads the whole order.
+priv fn order(entries: Vec<Entry>) -> str {
+    let out: str = ""
+    for e in entries {
+        if out.len > 0 {
+            out.push(",")
+        }
+        out.push(e.name)
+    }
+    out
+}
+
+test "modified_sort_ignores_the_name_date" {
+    // The first name says 2023 but its file is newer; the second name says 2024.
+    let newer_file = "a_20230101_000000.jpg"
+    let older_file = "b_20240101_000000.jpg"
+    let files: Vec<Entry> = Vec.new()
+    files.push(entry(newer_file, Kind.Image, 1_760_000_000, 1_672_531_200, .None))
+    files.push(entry(older_file, Kind.Image, 1_600_000_000, 1_704_067_200, .None))
+    sort_files(mut files, Sort.ModifiedDesc)
+    assert order(files) == "a_20230101_000000.jpg,b_20240101_000000.jpg"
+    sort_files(mut files, Sort.ModifiedAsc)
+    assert order(files) == "b_20240101_000000.jpg,a_20230101_000000.jpg"
+    // The Date sort keeps its old habit: the date in the name wins.
+    sort_files(mut files, Sort.DateDesc)
+    assert order(files) == "b_20240101_000000.jpg,a_20230101_000000.jpg"
+}
+
+test "ext_sort_ignores_the_media_kind" {
+    let files: Vec<Entry> = Vec.new()
+    files.push(entry("a.avi", Kind.Video, 1, 1, .None))
+    files.push(entry("z.png", Kind.Image, 1, 1, .None))
+    files.push(entry("Makefile", Kind.Other, 1, 1, .None))
+    sort_files(mut files, Sort.ExtAsc)
+    assert order(files) == "a.avi,z.png,Makefile"
+    sort_files(mut files, Sort.ExtDesc)
+    assert order(files) == "z.png,a.avi,Makefile"
+    // TypeAsc puts the photo first instead, because it sorts by media kind.
+    sort_files(mut files, Sort.TypeAsc)
+    assert order(files) == "z.png,a.avi,Makefile"
+}
+
+test "missing_created_dates_come_last" {
+    let files: Vec<Entry> = Vec.new()
+    files.push(entry("a.jpg", Kind.Image, 1, 1, .Some(100)))
+    files.push(entry("b.jpg", Kind.Image, 1, 1, .None))
+    files.push(entry("c.jpg", Kind.Image, 1, 1, .Some(200)))
+    sort_files(mut files, Sort.CreatedDesc)
+    assert order(files) == "c.jpg,a.jpg,b.jpg"
+    sort_files(mut files, Sort.CreatedAsc)
+    assert order(files) == "a.jpg,c.jpg,b.jpg"
+}
+
+test "folders_follow_name_and_modified_sorts" {
+    let folders: Vec<Entry> = Vec.new()
+    folders.push(entry("10", Kind.Folder, 30, 30, .Some(300)))
+    folders.push(entry("2", Kind.Folder, 10, 10, .Some(100)))
+    folders.push(entry("apple", Kind.Folder, 20, 20, .None))
+    sort_folders(mut folders, Sort.NameAsc)
+    assert order(folders) == "2,10,apple"
+    sort_folders(mut folders, Sort.NameDesc)
+    assert order(folders) == "apple,10,2"
+    sort_folders(mut folders, Sort.ModifiedDesc)
+    assert order(folders) == "10,apple,2"
+    sort_folders(mut folders, Sort.ModifiedAsc)
+    assert order(folders) == "2,apple,10"
+    sort_folders(mut folders, Sort.CreatedDesc)
+    assert order(folders) == "10,2,apple"
+    // Every other sort keeps the folders in name order, still first.
+    for sort in [Sort.DateDesc, Sort.SizeDesc, Sort.TypeAsc, Sort.ExtAsc] {
+        sort_folders(mut folders, sort)
+        assert order(folders) == "2,10,apple"
+    }
+}
