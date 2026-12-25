@@ -71,5 +71,6 @@ Judgement calls recorded rather than hidden:
 | `state-viewer` | `PASS core/viewing.blood 21 tests` (MIN 11) | `3e7822b` |
 | `naming` | `PASS core/naming.blood 7 tests` | `3efc1a6` |
 | `pool` | `PASS app/pool.blood 22 tests` (MIN 14) | `9ed098e` |
+| `view-sidebar` | `PASS app/sidebar.blood 4 tests` | `3cbfe4e` |
 
 `state-marks` reuses `nav.select`, marquee's private `sync_marks` and `pick.pick_shows`; four Rust tests stay with `core/state.blood` because they gate `apply`, and `rescan` cannot report a failed listing because `list_with` has no error channel. The whole-workspace `blood test` shows 57 failures inside vendored `pkg/` suites (ABI hash, `verify` seeds); `blood test core` is 200/200 and the merge gate is green.
