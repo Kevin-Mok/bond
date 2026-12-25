@@ -384,7 +384,7 @@ No command in this plan has run yet in `bondly`, because the folder is empty. Th
 - [x] 1 `bootstrap`, `bootstrap-contract`
 - [x] 2 `bvid-contract` (bvid added `Screen.resize`/`hide`/`show` and `Event.Restart`; quit bug still unnamed, exit codes 0-6 added, 2026-12-25)
 - [x] 3 `bc7-spike` go, `glide-spike` fallback, `video-spike` pass (2026-12-25)
-- [ ] 4 `host-patches`
+- [x] 4 `host-patches` (buttons, `Xft.dpi` scale, XDND drag-out; the window id came with `video-spike`, 2026-12-25)
 - [ ] 5 Wave 1, wave 2, wave 3
 - [ ] 6 Join
 - [ ] 7 `install`

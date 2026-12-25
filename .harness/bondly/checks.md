@@ -20,12 +20,17 @@ Checked by the plan's author against source. **No independent reviewer ran.** On
 | The snap fallback stays inside 33 ms | correct | 480 frames, p99 2.1-3.7 ms, max ≤ 6.3 ms, `scripts/spike-glide --snap`, 2026-12-25 |
 | An mpv window can sit inside a Blood window without flicker | correct | 4 runs of 30 s: 27-28 samples each, no blank frame, keys reached Bondly, the 44 pt bar hid 2 s into full screen, GPU 6.3/6.9/6.3 GiB, `dropped=0` |
 | The video bar, keys and GPU budget hold for 30 s | correct | `scripts/spike-video` exit 0, `seconds=30 shots=27 blank=0 keys=4 bars=ok`; bvid's quit bug did not reproduce |
+| Right and middle mouse buttons reach Blood | correct | `scripts/check-host buttons` under `xvfb-run`: XTest buttons 2 and 3 down/up are logged with no stray left press |
+| The desktop scale follows `Xft.dpi` | correct | `Xft.dpi: 135` gives `scale_100k=140625` (1.40625); unset gives 1.0 |
+| Files can be dragged out to another app | correct | a registered XDND target receives the `file:///...` URI and `finished=1`; with no target `drag_files` returns false |
 | Zoom, launch and memory targets | unresolved | No code exists |
 
-Counts: 12 correct (1 after a fix), 4 incorrect, 1 unresolved.
+Counts: 15 correct (1 after a fix), 4 incorrect, 1 unresolved.
 
 `bc7-spike` verdict: go. `upload_bc7` takes a square page chain, smallest level first, with mips stopping at 4 px, so the join step must shape pages. The patch also makes mailbox the default present mode, with a Fifo fallback.
 
 `glide-spike` verdict: fallback. Fades and scaling stay; tiles snap to their new place and size. The whole 500-tile grid glided, offscreen tiles included (up to 29k px across the viewport), so any later glide must touch only visible tiles or virtualise. 0.0.22 animates position, not size. Note that `--snap` passes the jump gate trivially, so `jumps=0` alone never proves a glide works.
 
 `video-spike` verdict: pass. Findings for the join step: mpv replaces its own X window when it reconfigures the video output, so re-query `x11_child` every frame; `Loaded` arrives at 0.4-0.8 s but the first frame only about 4.4 s later (the real signal is `MPV_EVENT_PLAYBACK_RESTART`, currently `.Other` in bvid); `sh.pixel_size()` returns 0 on a live window, so take the size from X11; a player that does not exit needs `quit` before close. The window id arrives with `video-spike`, so step 4 has three patches left.
+
+`host-patches` verdict: pass. Three patches, three checks in `xvfb-run`, `PASS host buttons`, `PASS host scale`, `PASS host drag`. Open for later: the drag uses the last key-release server time because no pointer timestamps are recorded; `drag_files` pumps its own X events while it runs, so call it as the pointer leaves; scale is read once at open; Wayland gets none of the three; `pkg/ui/ui_host_abi_gen.h`'s byte-count test was already stale before these patches.
