@@ -1,34 +1,263 @@
-/// Running the file picker, ported from Fondly's `src/pick_state.rs`. Stub: the `pick-state` card fills it in.
+/// Running the file picker, ported from Fondly's `src/pick_state.rs`. Card `pick-state`.
 namespace bondcore
 
+/// Turns the window into a picker: sets `State::pick`, and in Save fills `State::pick_name`.
+///
+/// Called before the first listing. Selecting the name's stem without its extension is the
+/// app's job, because `pick_name` is plain text here.
 pub fn pick_begin(mut s: State, p: Pick) {
+    if p.mode is .Save {
+        s.pick_name = p.name.clone()
+    }
+    s.pick = .Some(p.clone())
 }
 
+/// Whether this window may mark more than one file: a picker decides by `Pick::multiple`.
+///
+/// `state.blood` gates every mark action on this, so a single pick only ever selects.
+pub fn pick_multi(s: State) -> bool {
+    match s.pick.clone() {
+        .Some(p) => p.multiple,
+        .None => true,
+    }
+}
+
+/// What the accept button would return now. Empty when nothing can be accepted.
 pub fn pick_choice(s: State) -> Vec<str> {
-    Vec.new()
+    let out: Vec<str> = Vec.new()
+    let pick: Pick = match s.pick.clone() {
+        .Some(p) => p,
+        .None => return out,
+    }
+    match pick.mode {
+        .Open => {
+            if s.marked.len() > 0 {
+                for i in 0..s.marked.len() {
+                    out.push(s.marked[i].clone())
+                }
+                return out
+            }
+            let entry: Entry = s.entries.get_cloned(s.selected) ?? return out
+            if !(entry.kind is Kind.Folder) {
+                out.push(entry.path.clone())
+            }
+            out
+        }
+        .Save => {
+            let name: str = s.pick_name.clone()
+            if check_name(name.clone()).len > 0 {
+                return out
+            }
+            out.push(std.path.join(s.dir.clone(), name))
+            out
+        }
+        .Dir => {
+            match s.entries.get_cloned(s.selected) {
+                .Some(entry) => {
+                    // A folder opens with its first entry highlighted, which nobody chose.
+                    if entry.kind is Kind.Folder && (s.picked || s.selected > 0) {
+                        out.push(entry.path.clone())
+                    } else {
+                        out.push(s.dir.clone())
+                    }
+                }
+                .None => out.push(s.dir.clone()),
+            }
+            out
+        }
+    }
 }
 
-pub fn pick_open(mut s: State) -> Vec<Effect> {
-    Vec.new()
+/// `Action.Open` on the selected entry while picking.
+pub fn pick_open(mut s: State) -> Vec<Effect> needs { std.sys.Fs } {
+    let effects: Vec<Effect> = Vec.new()
+    let entry: Entry = s.entries.get_cloned(s.selected) ?? return effects
+    let kind: Kind = entry.kind
+    let path: str = entry.path.clone()
+    let name: str = entry.name.clone()
+    if kind is Kind.Folder {
+        go(mut s, path)
+        return effects
+    }
+    match pick_mode_of(s) {
+        // An app that asked for a file takes the one opened.
+        .Some(PickMode.Open) => pick_accept(mut s),
+        // Save offers its name, so the app's own name is kept as a starting point.
+        .Some(PickMode.Save) => {
+            s.pick_name = name
+            effects
+        }
+        // Dir lists folders only, so this is unreachable.
+        _ => effects,
+    }
 }
 
-pub fn pick_accept(mut s: State) -> Vec<Effect> {
-    Vec.new()
+/// `Action.PickAccept`.
+pub fn pick_accept(mut s: State) -> Vec<Effect> needs { std.sys.Fs } {
+    let pick: Pick = match s.pick.clone() {
+        .Some(p) => p,
+        .None => return Vec.new(),
+    }
+    if pick.overwrite.is_some() {
+        return Vec.new()
+    }
+    if pick.mode is .Save {
+        let name: str = s.pick_name.clone()
+        let message: str = check_name(name.clone())
+        if message.len > 0 {
+            s.error = .Some(message)
+            return Vec.new()
+        }
+        let target: str = std.path.join(s.dir.clone(), name)
+        if pick_is_dir(target.clone()) {
+            go(mut s, target)
+            return Vec.new()
+        }
+        if pick_exists(target.clone()) {
+            match s.pick.clone() {
+                .Some(p) => {
+                    let q: Pick = p.clone()
+                    q.overwrite = .Some(target.clone())
+                    s.pick = .Some(q)
+                }
+                .None => {}
+            }
+            return Vec.new()
+        }
+    }
+    let paths: Vec<str> = pick_choice(s)
+    if paths.len() == 0 {
+        return Vec.new()
+    }
+    pick_answer(mut s, paths)
 }
 
+/// `Action.PickCancel`: quits without an answer.
 pub fn pick_cancel(mut s: State) -> Vec<Effect> {
-    Vec.new()
+    let _ = s
+    let effects: Vec<Effect> = Vec.new()
+    effects.push(.Quit)
+    effects
 }
 
-pub fn pick_overwrite(mut s: State) -> Vec<Effect> {
-    Vec.new()
+/// `Action.PickOverwrite`: answers with the file `Pick::overwrite` names.
+pub fn pick_overwrite(mut s: State) -> Vec<Effect> needs { std.sys.Fs } {
+    let target: str = match asked_path(s) {
+        .Some(path) => path,
+        .None => return Vec.new(),
+    }
+    let paths: Vec<str> = Vec.new()
+    paths.push(target)
+    pick_answer(mut s, paths)
 }
 
+/// The file the picker is asking about, when it asks about one.
+priv fn asked_path(s: State) -> Option<str> {
+    match s.pick.clone() {
+        .Some(p) => p.overwrite,
+        .None => .None,
+    }
+}
+
+/// The picker's mode, when this window is a picker.
+priv fn pick_mode_of(s: State) -> Option<PickMode> {
+    match s.pick.clone() {
+        .Some(p) => .Some(p.mode),
+        .None => .None,
+    }
+}
+
+/// Writes the answer and asks the app to quit.
+///
+/// A failed write keeps the window open with the reason, so the app still gets an answer.
+priv fn pick_answer(mut s: State, paths: Vec<str>) -> Vec<Effect> needs { std.sys.Fs } {
+    let effects: Vec<Effect> = Vec.new()
+    let pick: Pick = match s.pick.clone() {
+        .Some(p) => p,
+        .None => return effects,
+    }
+    // A stale answer from an earlier run would hide a failed write.
+    let _removed: bool = try {
+        std.sys.Fs.remove(pick.out.clone())?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    write_pick(pick.clone(), paths)
+    if pick_exists(pick.out.clone()) {
+        s.error = .None
+        effects.push(.Quit)
+    } else {
+        // `write_pick` hands its failure to the file system layer, so only the missing answer
+        // proves the write did not land.
+        s.error = .Some("couldn't answer the app: the answer file could not be written")
+    }
+    effects
+}
+
+/// Whether a directory stands at `path`, following links like `Path::is_dir`.
+priv fn pick_is_dir(path: str) -> bool needs { std.sys.Fs } {
+    let kind: Option<std.sys.FileKind> = try {
+        let st: std.sys.Stat = std.sys.Fs.stat_follow_os(
+            std.path.OsPath.from_str(path.clone()),
+        )?
+        .Some(st.kind)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    match kind {
+        .Some(what) => what is std.sys.FileKind.Dir,
+        .None => false,
+    }
+}
+
+/// Whether anything stands at `path`, without failing on a missing one.
+priv fn pick_exists(path: str) -> bool needs { std.sys.Fs } {
+    let there: bool = try {
+        std.sys.Fs.exists(path.clone())?
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    there
+}
+
+/// `Action.PickKeep`: closes the replace question.
 pub fn pick_keep(mut s: State) {
+    match s.pick.clone() {
+        .Some(p) => {
+            let q: Pick = p.clone()
+            q.overwrite = .None
+            s.pick = .Some(q)
+        }
+        .None => {}
+    }
 }
 
-pub fn pick_filter(mut s: State, index: u64) {
+/// `Action.PickFilter`: lists the folder again with filter `index`.
+pub fn pick_filter(mut s: State, index: u64) needs { std.sys.Fs } {
+    match s.pick.clone() {
+        .Some(p) => {
+            if index >= p.filters.len() {
+                return
+            }
+            let q: Pick = p.clone()
+            q.filter = .Some(index)
+            s.pick = .Some(q)
+        }
+        .None => return,
+    }
+    rescan(mut s)
 }
 
+/// `Action.PickPreview`: shows the selected photo in the viewer.
 pub fn pick_preview(mut s: State) {
+    if !(s.screen is Screen.Grid) {
+        return
+    }
+    let entry: Entry = s.entries.get_cloned(s.selected) ?? return
+    if entry.kind is Kind.Image {
+        s.screen = Screen.Viewer
+        s.actual_pending = false
+        s.view = PhotoView { zoom: 1.0, pan: (0.0, 0.0), quarter_turns: 0 }
+    }
 }

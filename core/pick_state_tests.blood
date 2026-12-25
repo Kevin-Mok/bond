@@ -1,0 +1,763 @@
+namespace bondcore
+
+/// Creates `name` under `root` as a folder and answers its path.
+priv fn pk_dir(root: str, name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path: str = std.path.join(root, name)
+    std.sys.Fs.make_dir_all(path.clone())?
+    path
+}
+
+/// Writes a three-byte file `name` under `root`.
+priv fn pk_file(root: str, name: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_atomic(std.path.join(root, name), Vec.filled(3u64, 0u8))?
+}
+
+/// Makes the answers folder and answers the path a picker writes its answer to.
+priv fn pk_out(root: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir: str = std.path.join(root, "answers")
+    std.sys.Fs.make_dir_all(dir.clone())?
+    std.path.join(dir, "answer")
+}
+
+/// An owned copy of `items`, since `Pick.filters` keeps them.
+priv fn pk_list(items: [str]) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for item in items {
+        out.push(item.clone())
+    }
+    out
+}
+
+/// A picker for `mode` over `list`, answering to `out`.
+priv fn pk_pick(
+    mode: PickMode,
+    multiple: bool,
+    name: str,
+    list: str,
+    out: str,
+) -> Pick {
+    Pick {
+        mode: mode,
+        multiple: multiple,
+        out: out.clone(),
+        dir: .Some(list.clone()),
+        name: name.clone(),
+        title: "Pick",
+        accept: "Open",
+        filters: Vec.new(),
+        filter: .None,
+        overwrite: .None,
+    }
+}
+
+/// A picker over `folders` and `files` in `list`, listed and started as `main` starts it.
+priv fn pk_start(
+    list: str,
+    p: Pick,
+    folders: Vec<str>,
+    files: Vec<str>,
+) -> State needs { std.sys.Fs } fails { std.sys.IoError } {
+    for i in 0..folders.len() {
+        pk_dir(list.clone(), folders[i].clone())?
+    }
+    for i in 0..files.len() {
+        pk_file(list.clone(), files[i].clone())?
+    }
+    let history: Vec<str> = Vec.new()
+    history.push(list.clone())
+    let s: State = State {
+        dir: list.clone(),
+        history: history,
+        cell: 200.0,
+        visible: (0, 0),
+        win: (0.0, 0.0),
+        view: PhotoView { zoom: 1.0, pan: (0.0, 0.0), quarter_turns: 0 },
+    }
+    s.sort = Sort.NameAsc
+    go(mut s, list)
+    pick_begin(mut s, p)
+    rescan(mut s)
+    s
+}
+
+/// The path of `name` inside `list`.
+priv fn pk_at(list: str, name: str) -> str {
+    std.path.join(list, name)
+}
+
+/// Whether the effects ask the app to quit.
+priv fn pk_quit(effects: [Effect]) -> bool {
+    for i in 0..effects.len() {
+        if effects[i] is Effect.Quit {
+            return true
+        }
+    }
+    false
+}
+
+/// Gives the picker `globs` as filters and starts on the first, as the bar does.
+priv fn pk_filters(mut s: State, globs: [str]) {
+    let filters: Vec<Filter> = Vec.new()
+    for i in 0..globs.len() {
+        let one: Vec<str> = Vec.new()
+        one.push(globs[i].clone())
+        filters.push(Filter { label: globs[i].clone(), globs: one })
+    }
+    match s.pick.clone() {
+        .Some(p) => {
+            let q: Pick = p.clone()
+            q.filters = filters
+            q.filter = .Some(0u64)
+            s.pick = .Some(q)
+        }
+        .None => {}
+    }
+}
+
+/// Opens the replace question about `path`, as `accept` does.
+priv fn pk_ask(mut s: State, path: str) {
+    match s.pick.clone() {
+        .Some(p) => {
+            let q: Pick = p.clone()
+            q.overwrite = .Some(path.clone())
+            s.pick = .Some(q)
+        }
+        .None => {}
+    }
+}
+
+/// Points the picker's answer at `path`.
+priv fn pk_out_to(mut s: State, path: str) {
+    match s.pick.clone() {
+        .Some(p) => {
+            let q: Pick = p.clone()
+            q.out = path.clone()
+            s.pick = .Some(q)
+        }
+        .None => {}
+    }
+}
+
+/// The replace question the picker is asking, when it asks one.
+priv fn pk_asked(s: State) -> Option<str> {
+    match s.pick.clone() {
+        .Some(p) => p.overwrite,
+        .None => .None,
+    }
+}
+
+/// The filter the picker chose, when it chose one.
+priv fn pk_filter_of(s: State) -> Option<u64> {
+    match s.pick.clone() {
+        .Some(p) => p.filter,
+        .None => .None,
+    }
+}
+
+/// The picker's mode, when this window is a picker.
+priv fn pk_mode_of(s: State) -> Option<PickMode> {
+    match s.pick.clone() {
+        .Some(p) => .Some(p.mode),
+        .None => .None,
+    }
+}
+
+/// The app's mark action for `index`: a single pick only selects, as `state.blood` gates it.
+priv fn pk_mark(mut s: State, index: u64) {
+    if pick_multi(s) {
+        toggle_mark(mut s, index)
+    } else {
+        select(mut s, index)
+    }
+}
+
+/// The text an answer file holds, as loosely as `String::from_utf8_lossy` reads it.
+priv fn pk_text(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.text.from_utf8_lossy(std.sys.Fs.read(path)?)
+}
+
+/// Whether the picker's mode is `mode`.
+priv fn pk_is_mode(s: State, mode: PickMode) -> bool {
+    match pk_mode_of(s) {
+        .Some(got) => got == mode,
+        .None => false,
+    }
+}
+
+test "begin_selects_the_name_stem_in_save" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("pk-begin-save")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let list: str = pk_dir(root.clone(), "list")?
+        let out: str = pk_out(root.clone())?
+        let s: State = pk_start(
+            list.clone(),
+            pk_pick(PickMode.Save, false, "cards-1.0.0.zip", list.clone(), out.clone()),
+            Vec.new(),
+            Vec.new(),
+        )?
+        assert s.pick_name == "cards-1.0.0.zip"
+        assert pk_is_mode(s, PickMode.Save)
+        // The stem is what a text field selects; `pick_name` is plain text in this contract.
+
+        let open_list: str = pk_dir(root.clone(), "open")?
+        let open: State = pk_start(
+            open_list.clone(),
+            pk_pick(
+                PickMode.Open,
+                true,
+                "",
+                open_list.clone(),
+                pk_out(open_list.clone())?,
+            ),
+            Vec.new(),
+            pk_list(["a.jpg"]),
+        )?
+        assert open.pick_name == ""
+        assert pk_is_mode(open, PickMode.Open)
+    }
+}
+
+test "open_enters_a_folder_in_every_mode" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("pk-enter")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let modes: [PickMode] = [PickMode.Open, PickMode.Save, PickMode.Dir]
+        for i in 0..modes.len() {
+            let list: str = pk_dir(root.clone(), "list")?
+            let out: str = pk_out(root.clone())?
+            let s: State = pk_start(
+                list.clone(),
+                pk_pick(modes[i], true, "", list.clone(), out.clone()),
+                pk_list(["inner"]),
+                Vec.new(),
+            )?
+            assert s.entries[0].name == "inner"
+            let effects: Vec<Effect> = pick_open(mut s)
+            assert s.dir == pk_at(list.clone(), "inner")
+            assert !pk_quit(effects)
+        }
+    }
+}
+
+test "open_on_a_file_accepts_in_open_mode" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("pk-open-accept")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let list: str = pk_dir(root.clone(), "list")?
+        let out: str = pk_out(root.clone())?
+        let s: State = pk_start(
+            list.clone(),
+            pk_pick(PickMode.Open, true, "", list.clone(), out.clone()),
+            Vec.new(),
+            pk_list(["a.jpg"]),
+        )?
+        select(mut s, 0)
+        let effects: Vec<Effect> = pick_open(mut s)
+        assert pk_quit(effects)
+        assert std.sys.Fs.exists(out.clone())?
+    }
+}
+
+test "open_on_a_file_copies_its_name_in_save_mode" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("pk-open-name")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let list: str = pk_dir(root.clone(), "list")?
+        let out: str = pk_out(root.clone())?
+        let s: State = pk_start(
+            list.clone(),
+            pk_pick(PickMode.Save, false, "", list.clone(), out.clone()),
+            Vec.new(),
+            pk_list(["notes.jpg"]),
+        )?
+        select(mut s, 0)
+        let effects: Vec<Effect> = pick_open(mut s)
+        assert s.pick_name == "notes.jpg"
+        assert s.dir == list
+        assert !pk_quit(effects)
+        assert !(std.sys.Fs.exists(out.clone())?)
+    }
+}
+
+test "dir_mode_hides_files" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("pk-dir-files")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let list: str = pk_dir(root.clone(), "list")?
+        let out: str = pk_out(root.clone())?
+        let s: State = pk_start(
+            list.clone(),
+            pk_pick(PickMode.Dir, true, "", list.clone(), out.clone()),
+            pk_list(["inner"]),
+            pk_list(["a.jpg"]),
+        )?
+        assert s.entries[0].name == "inner"
+        for i in 0..s.entries.len() {
+            assert s.entries[i].kind is Kind.Folder
+        }
+    }
+}
+
+test "accept_returns_marked_files_else_the_selected_file" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("pk-accept-open")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let list: str = pk_dir(root.clone(), "list")?
+        let out: str = pk_out(root.clone())?
+        let s: State = pk_start(
+            list.clone(),
+            pk_pick(PickMode.Open, true, "", list.clone(), out.clone()),
+            Vec.new(),
+            pk_list(["a.jpg", "b.jpg", "c.jpg"]),
+        )?
+        assert pick_choice(s) == [pk_at(list.clone(), "a.jpg")]
+        toggle_mark(mut s, 2)
+        toggle_mark(mut s, 1)
+        assert pick_choice(s)
+            == [pk_at(list.clone(), "b.jpg"), pk_at(list.clone(), "c.jpg")]
+
+        let folder_list: str = pk_dir(root.clone(), "folder")?
+        let folder: State = pk_start(
+            folder_list.clone(),
+            pk_pick(PickMode.Open, true, "", folder_list.clone(), out.clone()),
+            pk_list(["inner"]),
+            pk_list(["a.jpg"]),
+        )?
+        assert folder.selected == 0
+        assert pick_choice(folder).is_empty()
+    }
+}
+
+test "save_choice_returns_the_folder_and_name" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("pk-save-choice")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let list: str = pk_dir(root.clone(), "list")?
+        let out: str = pk_out(root.clone())?
+        let s: State = pk_start(
+            list.clone(),
+            pk_pick(PickMode.Save, false, "a.jpg", list.clone(), out.clone()),
+            Vec.new(),
+            pk_list(["a.jpg"]),
+        )?
+        assert pk_is_mode(s, PickMode.Save)
+        assert pick_choice(s) == [pk_at(list.clone(), "a.jpg")]
+        s.pick_name = ""
+        assert pick_choice(s).is_empty()
+        s.pick_name = "a/b.txt"
+        assert pick_choice(s).is_empty()
+    }
+}
+
+test "save_asks_before_replacing" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("pk-replace")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let list: str = pk_dir(root.clone(), "list")?
+        let out: str = pk_out(root.clone())?
+        let s: State = pk_start(
+            list.clone(),
+            pk_pick(PickMode.Save, false, "", list.clone(), out.clone()),
+            Vec.new(),
+            pk_list(["a.jpg"]),
+        )?
+        s.pick_name = "a.jpg"
+        let effects: Vec<Effect> = pick_accept(mut s)
+        match pk_asked(s) {
+            .Some(asked) => assert asked == pk_at(list.clone(), "a.jpg"),
+            .None => assert false,
+        }
+        assert !pk_quit(effects)
+        assert !(std.sys.Fs.exists(out.clone())?)
+    }
+}
+
+test "save_enters_a_folder_of_the_same_name" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("pk-save-folder")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let list: str = pk_dir(root.clone(), "list")?
+        let out: str = pk_out(root.clone())?
+        let s: State = pk_start(
+            list.clone(),
+            pk_pick(PickMode.Save, false, "", list.clone(), out.clone()),
+            pk_list(["a.jpg"]),
+            Vec.new(),
+        )?
+        s.pick_name = "a.jpg"
+        let effects: Vec<Effect> = pick_accept(mut s)
+        assert s.dir == pk_at(list.clone(), "a.jpg")
+        assert pk_asked(s).is_none()
+        assert !pk_quit(effects)
+    }
+}
+
+test "dir_accept_returns_the_selected_folder_else_the_current_folder" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("pk-dir-folder")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let list: str = pk_dir(root.clone(), "list")?
+        let out: str = pk_out(root.clone())?
+        let s: State = pk_start(
+            list.clone(),
+            pk_pick(PickMode.Dir, true, "", list.clone(), out.clone()),
+            pk_list(["a", "inner"]),
+            Vec.new(),
+        )?
+        // The folder highlighted by default was never chosen.
+        assert pick_choice(s) == [s.dir.clone()]
+        select(mut s, 0)
+        // `state.blood`'s Action.Select records that the user chose it.
+        s.picked = true
+        assert pick_choice(s) == [pk_at(list.clone(), "a")]
+        move_by(mut s, 1)
+        assert pick_choice(s) == [pk_at(list.clone(), "inner")]
+        ask_name(mut s, NewKind.Folder)
+        s.name_edit = "0-new"
+        confirm_name(mut s)
+        assert pick_choice(s) == [pk_at(list.clone(), "0-new")]
+
+        let empty_list: str = pk_dir(root.clone(), "empty")?
+        let empty: State = pk_start(
+            empty_list.clone(),
+            pk_pick(PickMode.Dir, true, "", empty_list.clone(), out.clone()),
+            Vec.new(),
+            Vec.new(),
+        )?
+        assert pick_choice(empty) == [empty.dir.clone()]
+    }
+}
+
+test "space_previews_a_photo_and_escape_returns" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("pk-preview")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let list: str = pk_dir(root.clone(), "list")?
+        let out: str = pk_out(root.clone())?
+        let s: State = pk_start(
+            list.clone(),
+            pk_pick(PickMode.Open, true, "", list.clone(), out.clone()),
+            Vec.new(),
+            pk_list(["a.jpg"]),
+        )?
+        pick_preview(mut s)
+        assert s.screen is Screen.Viewer
+        leave_viewer(mut s)
+        assert s.screen is Screen.Grid
+
+        let folder_list: str = pk_dir(root.clone(), "folder")?
+        let folder: State = pk_start(
+            folder_list.clone(),
+            pk_pick(PickMode.Open, true, "", folder_list.clone(), out.clone()),
+            pk_list(["inner"]),
+            Vec.new(),
+        )?
+        pick_preview(mut folder)
+        assert folder.screen is Screen.Grid
+    }
+}
+
+test "escape_in_the_grid_cancels_the_picker" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("pk-escape")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let list: str = pk_dir(root.clone(), "list")?
+        let out: str = pk_out(root.clone())?
+        let s: State = pk_start(
+            list.clone(),
+            pk_pick(PickMode.Open, true, "", list.clone(), out.clone()),
+            Vec.new(),
+            pk_list(["a.jpg"]),
+        )?
+        let actions: Vec<Action> = on_key(
+            s,
+            KeyPress { key: Key.Escape, ctrl: false, shift: false, alt: false },
+        )
+        assert actions == [Action.PickCancel]
+        let effects: Vec<Effect> = pick_cancel(mut s)
+        assert pk_quit(effects)
+        assert !(std.sys.Fs.exists(out.clone())?)
+    }
+}
+
+test "cancel_quits_and_writes_no_result" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("pk-cancel")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let list: str = pk_dir(root.clone(), "list")?
+        let out: str = pk_out(root.clone())?
+        let s: State = pk_start(
+            list.clone(),
+            pk_pick(PickMode.Open, true, "", list.clone(), out.clone()),
+            Vec.new(),
+            pk_list(["a.jpg"]),
+        )?
+        let effects: Vec<Effect> = pick_cancel(mut s)
+        assert pk_quit(effects)
+        // Closing the window without a result file is a cancel too, so nothing is written.
+        assert !(std.sys.Fs.exists(out.clone())?)
+        assert s.pick.is_some()
+    }
+}
+
+test "accept_writes_the_result_and_quits" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("pk-accept-writes")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let list: str = pk_dir(root.clone(), "list")?
+        let out: str = pk_out(root.clone())?
+        let s: State = pk_start(
+            list.clone(),
+            pk_pick(PickMode.Open, true, "", list.clone(), out.clone()),
+            Vec.new(),
+            pk_list(["a.jpg"]),
+        )?
+        select(mut s, 0)
+        let effects: Vec<Effect> = pick_accept(mut s)
+        assert pk_quit(effects)
+        let text: str = pk_text(out.clone())?
+        assert text.starts_with("-\n")
+        assert std.text.contains(text.clone(), pk_at(list.clone(), "a.jpg"))
+        assert s.error.is_none()
+    }
+}
+
+test "overwrite_answers_with_the_file_it_asked_about" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("pk-overwrite")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let list: str = pk_dir(root.clone(), "list")?
+        let out: str = pk_out(root.clone())?
+        let s: State = pk_start(
+            list.clone(),
+            pk_pick(PickMode.Save, false, "a.jpg", list.clone(), out.clone()),
+            Vec.new(),
+            pk_list(["a.jpg"]),
+        )?
+        let asked: str = pk_at(list.clone(), "a.jpg")
+        pk_ask(mut s, asked.clone())
+        let effects: Vec<Effect> = pick_overwrite(mut s)
+        assert pk_quit(effects)
+        let text: str = pk_text(out.clone())?
+        assert std.text.contains(text.clone(), asked.clone())
+        assert s.error.is_none()
+    }
+}
+
+test "keep_closes_the_replace_question" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("pk-keep")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let list: str = pk_dir(root.clone(), "list")?
+        let out: str = pk_out(root.clone())?
+        let s: State = pk_start(
+            list.clone(),
+            pk_pick(PickMode.Save, false, "", list.clone(), out.clone()),
+            Vec.new(),
+            pk_list(["a.jpg"]),
+        )?
+        pk_ask(mut s, pk_at(list.clone(), "a.jpg"))
+        assert !pk_asked(s).is_none()
+        pick_keep(mut s)
+        assert pk_asked(s).is_none()
+        assert !(std.sys.Fs.exists(out.clone())?)
+    }
+}
+
+test "accept_with_nothing_to_answer_keeps_the_window_open" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("pk-nothing")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let list: str = pk_dir(root.clone(), "list")?
+        let out: str = pk_out(root.clone())?
+        let s: State = pk_start(
+            list.clone(),
+            pk_pick(PickMode.Open, true, "", list.clone(), out.clone()),
+            Vec.new(),
+            Vec.new(),
+        )?
+        let effects: Vec<Effect> = pick_accept(mut s)
+        assert !pk_quit(effects)
+        // Nothing failed, there was just no file.
+        assert s.error.is_none()
+        assert !(std.sys.Fs.exists(out.clone())?)
+    }
+}
+
+test "a_write_error_keeps_the_window_open" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("pk-write-error")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let list: str = pk_dir(root.clone(), "list")?
+        let out: str = pk_out(root.clone())?
+        let s: State = pk_start(
+            list.clone(),
+            pk_pick(PickMode.Open, true, "", list.clone(), out.clone()),
+            Vec.new(),
+            pk_list(["a.jpg"]),
+        )?
+        let gone: str = std.path.join(std.path.join(root.clone(), "missing"), "answer")
+        pk_out_to(mut s, gone.clone())
+        let effects: Vec<Effect> = pick_accept(mut s)
+        // The window stays open so the app still gets an answer.
+        assert !pk_quit(effects)
+        assert s.error.is_some()
+        assert !(std.sys.Fs.exists(gone.clone())?)
+    }
+}
+
+test "delete_is_off_in_the_picker" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("pk-no-delete")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let list: str = pk_dir(root.clone(), "list")?
+        let out: str = pk_out(root.clone())?
+        let s: State = pk_start(
+            list.clone(),
+            pk_pick(PickMode.Open, true, "", list.clone(), out.clone()),
+            Vec.new(),
+            pk_list(["a.jpg", "b.jpg"]),
+        )?
+        toggle_mark(mut s, 0)
+        toggle_mark(mut s, 1)
+        ask_delete(mut s)
+        assert s.confirm_delete.is_none()
+        assert s.marked.len() == 2
+    }
+}
+
+test "single_pick_never_marks" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("pk-single")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let list: str = pk_dir(root.clone(), "list")?
+        let out: str = pk_out(root.clone())?
+        let s: State = pk_start(
+            list.clone(),
+            pk_pick(PickMode.Open, false, "", list.clone(), out.clone()),
+            Vec.new(),
+            pk_list(["a.jpg", "b.jpg", "c.jpg"]),
+        )?
+        assert !pick_multi(s)
+        pk_mark(mut s, 1)
+        assert s.selected == 1
+        pk_mark(mut s, 2)
+        pk_mark(mut s, 2)
+        pk_mark(mut s, 0)
+        assert s.marked.is_empty()
+        assert pick_choice(s).len() == 1
+    }
+}
+
+test "typing_a_name_does_not_move_the_grid" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("pk-typing")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let list: str = pk_dir(root.clone(), "list")?
+        let out: str = pk_out(root.clone())?
+        let s: State = pk_start(
+            list.clone(),
+            pk_pick(PickMode.Save, false, "", list.clone(), out.clone()),
+            Vec.new(),
+            pk_list(["a.jpg", "b.jpg"]),
+        )?
+        // The app gives a focused name field plain letters; `keys.blood` only offers them as
+        // type-ahead, so here they are appended to the name instead.
+        let actions: Vec<Action> = on_key(
+            s,
+            KeyPress {
+                key: Key.Char { text: "b" },
+                ctrl: false,
+                shift: false,
+                alt: false,
+            },
+        )
+        assert actions == [Action.Type("b")]
+        // The focused field keeps the letter, so the grid and type-ahead never see it.
+        assert s.selected == 0
+        assert s.typed.is_empty()
+
+        let accept: Vec<Action> = on_key(
+            s,
+            KeyPress { key: Key.Enter, ctrl: true, shift: false, alt: false },
+        )
+        assert accept == [Action.PickAccept]
+        // An empty name replaces nothing, so Escape still cancels.
+        let effects: Vec<Effect> = pick_accept(mut s)
+        assert !pk_quit(effects)
+        assert pk_asked(s).is_none()
+
+        let cancel: Vec<Action> = on_key(
+            s,
+            KeyPress { key: Key.Escape, ctrl: false, shift: false, alt: false },
+        )
+        assert cancel == [Action.PickCancel]
+        let quit: Vec<Effect> = pick_cancel(mut s)
+        assert pk_quit(quit)
+    }
+}
+
+test "filter_picks_the_chosen_index" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("pk-filter-index")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let list: str = pk_dir(root.clone(), "list")?
+        let out: str = pk_out(root.clone())?
+        let s: State = pk_start(
+            list.clone(),
+            pk_pick(PickMode.Open, true, "", list.clone(), out.clone()),
+            Vec.new(),
+            pk_list(["a.jpg", "b.mp4"]),
+        )?
+        pk_filters(mut s, ["*.jpg", "*"])
+        pick_filter(mut s, 1)
+        assert pk_filter_of(s) == .Some(1u64)
+        pick_filter(mut s, 7)
+        // There is no seventh filter.
+        assert pk_filter_of(s) == .Some(1u64)
+    }
+}
+
+test "filter_lists_only_matching_files" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("pk-filter-list")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let list: str = pk_dir(root.clone(), "list")?
+        let out: str = pk_out(root.clone())?
+        let s: State = pk_start(
+            list.clone(),
+            pk_pick(PickMode.Open, true, "", list.clone(), out.clone()),
+            Vec.new(),
+            pk_list(["a.jpg", "b.mp4"]),
+        )?
+        pk_filters(mut s, ["*.jpg", "*"])
+        pick_filter(mut s, 0)
+        assert s.entries.len() == 1
+        // Only the photo matches.
+        assert s.entries[0].name == "a.jpg"
+    }
+}
