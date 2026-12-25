@@ -1,12 +1,211 @@
-/// Building both copy files from one original. `bootstrap-contract` stubs them; the join step fills them in.
+/// Building both copy files from one original. `bootstrap-contract` stubbed them; the join fills
+/// them in: one read, one decode, resample to each chain's largest level, halve down, BC7 every
+/// level, then write the `.bm` and `.bl` files smallest level first.
 namespace bondnative
 
+/// The long edge a `.bm` file's largest level ends at.
+priv const MEDIUM_EDGE: u32 = 512u32
+/// The long edge a `.bl` file's largest level ends at.
+priv const SHARP_EDGE: u32 = 2048u32
+/// The smallest long edge a `.bl` keeps: below it the `.bm` copy already covers that size.
+priv const SHARP_MIN_EDGE: u32 = 1024u32
+/// RGBA's four bytes per pixel.
+priv const PIXEL_BYTES: u64 = 4u64
+
+/// A level's long edge.
+priv fn span(lv: bondcore.Level) -> u32 {
+    std.num.max(lv.w, lv.h)
+}
+
+/// Box-resamples `rgba` (`w` by `h`) to `tw` by `th`: every destination pixel is the mean of the
+/// source rectangle it covers.
+///
+/// The copy format takes its level sizes from `fit`, and for most pictures that is not a halving
+/// step of the decoded size (`3000x2000` fits 512 at `512x341`, which no halving chain reaches),
+/// so the first level of each chain is resampled once and every smaller level halves from it.
+/// `shim.c` has no resize run yet, so this is the only way to keep the file's levels on `fit`.
+/// It never enlarges: the sizes come from `fit`, which is at most the decoded size.
+priv fn scaled(rgba: [u8], w: u32, h: u32, tw: u32, th: u32) -> Vec<u8> {
+    let sw: u64 = w.to_u64()
+    let sh: u64 = h.to_u64()
+    let out: Vec<u8> = Vec.with_capacity(tw.to_u64() * th.to_u64() * PIXEL_BYTES)
+    for ty in 0..th.to_u64() {
+        let y0: u64 = ty * sh / th.to_u64()
+        let y1: u64 = std.num.max(y0 + 1u64, (ty + 1u64) * sh / th.to_u64())
+        for tx in 0..tw.to_u64() {
+            let x0: u64 = tx * sw / tw.to_u64()
+            let x1: u64 = std.num.max(x0 + 1u64, (tx + 1u64) * sw / tw.to_u64())
+            let n: u64 = (x1 - x0) * (y1 - y0)
+            for c in 0..PIXEL_BYTES {
+                let sum: u64 = 0u64
+                for sy in y0..y1 {
+                    for sx in x0..x1 {
+                        sum = sum + rgba[(sy * sw + sx) * PIXEL_BYTES + c].to_u64()
+                    }
+                }
+                out.push((sum / n).to_u8())
+            }
+        }
+    }
+    out
+}
+
+/// BC7-encodes `rgba` (decoded at `fw` by `fh`) down every level of `levels`, which are smallest
+/// first, and returns one block buffer per level with the largest level first.
+///
+/// Each step's buffer is halved from the one above it, and a step whose size is not what halving
+/// the level above gives is refused (`.None`): a level chain that cannot be halved is a bug in
+/// the chain, not something to encode wrong.
+priv fn encode_chain(rgba: [u8], fw: u32, fh: u32, levels: [bondcore.Level]) -> Option<Vec<Vec<u8>>> needs { BondSys } {
+    let out: Vec<Vec<u8>> = Vec.new()
+    if levels.len() == 0u64 {
+        return .Some(out)
+    }
+    let top: bondcore.Level = levels[levels.len() - 1u64]
+    let cur: Vec<u8> = scaled(rgba, fw, fh, top.w, top.h)
+    for step in 0..levels.len() {
+        let k: u64 = levels.len() - 1u64 - step
+        let lv: bondcore.Level = levels[k]
+        let cap: u64 = bondcore.level_bytes(lv.w, lv.h)
+        let block: Vec<u8> = Vec.filled(cap, 0u8)
+        if !bc7(cur.view_of(), lv.w, lv.h, mut block) {
+            return .None
+        }
+        out.push(move block)
+        if k == 0u64 {
+            break
+        }
+        let next: bondcore.Level = levels[k - 1u64]
+        if (next.w, next.h) != (std.num.max(1u32, lv.w / 2u32), std.num.max(1u32, lv.h / 2u32)) {
+            return .None
+        }
+        let half: Vec<u8> = Vec.filled(next.w.to_u64() * next.h.to_u64() * PIXEL_BYTES, 0u8)
+        if !halve(cur.view_of(), lv.w, lv.h, mut half) {
+            return .None
+        }
+        cur = move half
+    }
+    .Some(out)
+}
+
+/// Writes one copy file: the 64-byte header, then one encoded block buffer per level, smallest
+/// first. Creates the file's parent folder when it is missing and returns whether it was written.
+priv fn write_copy(path: str, date: i64, size: u64, levels: [bondcore.Level], blocks: [Vec<u8>]) -> bool needs { std.sys.Fs } {
+    if levels.len() == 0u64 || blocks.len() != levels.len() {
+        return false
+    }
+    let first: bondcore.Level = levels[0u64]
+    let last: bondcore.Level = levels[levels.len() - 1u64]
+    let header: Vec<u8> = bondcore.write_header(bondcore.CopyHeader {
+        date: date,
+        size: size,
+        width: last.w,
+        height: last.h,
+        first_edge: span(first),
+        last_edge: span(last),
+        provisional: false,
+    })
+    let file: std.bytes.Bytes = std.bytes.Bytes.new()
+    file.push_bytes(header.view_of())
+    for step in 0..blocks.len() {
+        file.push_bytes(blocks[blocks.len() - 1u64 - step].view_of())
+    }
+    let parent: str = std.path.parent(path) ?? ""
+    if parent.len() > 0 {
+        std.sys.Fs.make_dir_all(parent) ?? ()
+    }
+    std.sys.Fs.write_atomic(path, file.view_of()) ?? return false
+    true
+}
+
+/// The chain a file of `edge` long edge keeps, from the smallest level up: `levels` as they come.
+priv fn chain_of(w: u32, h: u32, edge: u32, min_edge: u32) -> Vec<bondcore.Level> {
+    let out: Vec<bondcore.Level> = Vec.new()
+    for lv in bondcore.levels(w, h, edge) {
+        if span(lv) >= min_edge {
+            out.push(lv)
+        }
+    }
+    out
+}
+
 /// Reads `src` once and writes the `.bm` medium copies to `m_file` and the `.bl` sharp copies to
-/// `l_file`. The plan gives no return type; nothing here reports failure yet.
-pub fn build_copies(src: str, m_file: str, l_file: Option<str>) {
+/// `l_file`.
+///
+/// A source that is neither a readable JPEG nor a readable HEIC, or whose pixels do not decode,
+/// writes nothing at all. `l_file` is left absent when the source holds no sharp level (a long
+/// edge of at most 512 px, where the `.bm` already ends), and every other failure also leaves no
+/// file behind rather than a half-written one: both chains are encoded before either file is
+/// written, and each file is written whole with `write_atomic`.
+pub fn build_copies(src: str, m_file: str, l_file: Option<str>) needs { std.sys.Fs, BondSys } {
+    let bytes: Vec<u8> = try { std.sys.Fs.read(src)? } catch {
+        std.sys.IoError { .. } => return,
+    }
+    if bytes.is_empty() {
+        return
+    }
+    let st: std.sys.Stat = try { std.sys.Fs.stat(src)? } catch {
+        std.sys.IoError { .. } => return,
+    }
+    let jpeg: Option<(u32, u32)> = jpeg_info(bytes.view_of())
+    let heic: bool = jpeg.is_none()
+    let decoded: Option<(u32, u32)> = if heic { heif_info(bytes.view_of(), 0u32) } else { jpeg }
+    let (w, h): (u32, u32) = match decoded {
+        .Some(size) => size,
+        .None => return,
+    }
+    if w == 0u32 || h == 0u32 {
+        return
+    }
+    let rgba: Vec<u8> = Vec.filled(w.to_u64() * h.to_u64() * PIXEL_BYTES, 0u8)
+    let ok: bool = if heic {
+        heif_rgba(bytes.view_of(), 0u32, 1u32, mut rgba)
+    } else {
+        jpeg_rgba(bytes.view_of(), 1u32, mut rgba)
+    }
+    if !ok {
+        return
+    }
+    let medium: Vec<bondcore.Level> = chain_of(w, h, MEDIUM_EDGE, 1u32)
+    let medium_blocks: Vec<Vec<u8>> = match encode_chain(rgba.view_of(), w, h, medium.view_of()) {
+        .Some(v) => v,
+        .None => return,
+    }
+    let sharp: Vec<bondcore.Level> = chain_of(w, h, SHARP_EDGE, SHARP_MIN_EDGE)
+    let sharp_blocks: Vec<Vec<u8>> = match encode_chain(rgba.view_of(), w, h, sharp.view_of()) {
+        .Some(v) => v,
+        .None => return,
+    }
+    if !write_copy(m_file, st.modified.ns, st.len, medium.view_of(), medium_blocks.view_of()) {
+        return
+    }
+    if l_file is .Some(sharp_file) {
+        if sharp.len() > 0u64 {
+            let _ = write_copy(sharp_file, st.modified.ns, st.len, sharp.view_of(), sharp_blocks.view_of())
+        }
+    }
+}
+
+/// Whether `path` already starts with a copy header this project can read.
+priv fn copy_readable(path: str) -> bool needs { std.sys.Fs } {
+    let head: std.bytes.Bytes = try { std.sys.Fs.read_regular_bounded(path, 64u64)? } catch {
+        std.sys.IoError { .. } => return false,
+    }
+    if head.len() < 64u64 {
+        return false
+    }
+    bondcore.read_header(head.view_of()).is_some()
 }
 
 /// Writes the first available picture into `m_file` and returns whether one was found.
-pub fn first_picture(src: str, cache: str, m_file: str) -> bool {
-    false
+///
+/// A copy that already reads back is left untouched and `src` is never opened. Otherwise the
+/// picture comes from `src` itself.
+pub fn first_picture(src: str, cache: str, m_file: str) -> bool needs { std.sys.Fs, BondSys } {
+    // `cache` stays unused this stage: the shared-thumbnail lookup lands with the loader.
+    if copy_readable(m_file) {
+        return true
+    }
+    build_copies(src, m_file, .None)
+    copy_readable(m_file)
 }

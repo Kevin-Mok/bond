@@ -1,0 +1,418 @@
+namespace bondnative
+
+/// A one-frame `testsrc2` JPEG of `w` by `h` in `dir`, or `.None` when `ffmpeg` is missing or
+/// fails. Tests never name a real photo: every picture here is generated into a `TempDir`.
+priv fn make_jpeg(dir: str, w: u32, h: u32) -> Option<str> needs { std.sys.Process } {
+    let path: str = std.path.join(dir, "testsrc-${w}x${h}.jpg")
+    let cmd: std.sys.Command = std.sys.command("ffmpeg")
+    std.sys.arg(mut cmd, "-y")
+    std.sys.arg(mut cmd, "-v")
+    std.sys.arg(mut cmd, "error")
+    std.sys.arg(mut cmd, "-f")
+    std.sys.arg(mut cmd, "lavfi")
+    std.sys.arg(mut cmd, "-i")
+    std.sys.arg(mut cmd, "testsrc2=size=${w}x${h}")
+    std.sys.arg(mut cmd, "-frames:v")
+    std.sys.arg(mut cmd, "1")
+    std.sys.arg(mut cmd, "-q:v")
+    std.sys.arg(mut cmd, "1")
+    std.sys.arg(mut cmd, path)
+    let _made: std.sys.Output = try { std.sys.Process.run(cmd)? } catch {
+        std.sys.IoError { .. } => return .None,
+        std.sys.Nonzero { .. } => return .None,
+    }
+    .Some(path)
+}
+
+/// Whether `ffmpeg` runs here. A test that cannot make its picture fails on this line instead of
+/// skipping, because a skipped test proves nothing about the builder.
+priv fn have_ffmpeg() -> bool needs { std.sys.Process } {
+    let cmd: std.sys.Command = std.sys.command("ffmpeg")
+    std.sys.arg(mut cmd, "-version")
+    let ok: bool = try { let _v: std.sys.Output = std.sys.Process.run(cmd)?; true } catch {
+        std.sys.IoError { .. } => false,
+        std.sys.Nonzero { .. } => false,
+    }
+    ok
+}
+
+/// The two copy files of this test root, in folders that do not exist yet.
+priv fn copy_paths(root: str) -> (str, str) {
+    let medium: str = std.path.join(root, "m/ab/photo.bm")
+    let sharp: str = std.path.join(root, "l/ab/photo.bl")
+    (medium, sharp)
+}
+
+/// A header for a file that holds none: every field fails the assertion that follows, so a
+/// missing or unreadable copy fails the test instead of being skipped.
+priv fn no_header() -> bondcore.CopyHeader {
+    bondcore.CopyHeader {
+        date: 0i64,
+        size: 0u64,
+        width: 0u32,
+        height: 0u32,
+        first_edge: 0u32,
+        last_edge: 0u32,
+        provisional: false,
+    }
+}
+
+/// The header a copy file starts with, or `.None` when it is missing or not a copy file.
+priv fn header_of(path: str) -> Option<bondcore.CopyHeader> needs { std.sys.Fs } {
+    let bytes: Vec<u8> = try { std.sys.Fs.read(path)? } catch {
+        std.sys.IoError { .. } => return .None,
+    }
+    bondcore.read_header(bytes.view_of())
+}
+
+/// The file's whole contents, or an empty vector when it is missing.
+priv fn file_bytes(path: str) -> Vec<u8> needs { std.sys.Fs } {
+    try { std.sys.Fs.read(path)? } catch {
+        std.sys.IoError { .. } => Vec.new(),
+    }
+}
+
+/// The file's length, or `.None` when it is missing.
+priv fn file_len(path: str) -> Option<u64> needs { std.sys.Fs } {
+    let st: std.sys.Stat = try { std.sys.Fs.stat(path)? } catch {
+        std.sys.IoError { .. } => return .None,
+    }
+    .Some(st.len)
+}
+
+/// The levels a copy file holds, smallest first: its `first_edge` up to `last_edge`.
+priv fn held(h: bondcore.CopyHeader) -> Vec<bondcore.Level> {
+    let out: Vec<bondcore.Level> = Vec.new()
+    for lv in bondcore.levels(h.width, h.height, h.last_edge) {
+        if span(lv) >= h.first_edge {
+            out.push(lv)
+        }
+    }
+    out
+}
+
+/// The chain as `1x1,2x1,...`, so one assert reads every level and its order.
+priv fn shapes(v: Vec<bondcore.Level>) -> str {
+    let out: str = ""
+    for lv in v {
+        if out.len() > 0 {
+            out.push(",")
+        }
+        out.push("${lv.w}x${lv.h}")
+    }
+    out
+}
+
+/// 64 bytes of header plus one block buffer per level the file holds.
+priv fn expected_file_len(h: bondcore.CopyHeader) -> u64 {
+    let total: u64 = 64u64
+    for lv in held(h) {
+        total = total + bondcore.level_bytes(lv.w, lv.h)
+    }
+    total
+}
+
+test "ffmpeg_is_on_path" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        assert have_ffmpeg()
+    }
+}
+
+test "builds_medium_and_sharp" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, bondnative.BondSys } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("medium")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        assert have_ffmpeg()
+        let jpeg: Option<str> = make_jpeg(root, 3000u32, 2000u32)
+        assert jpeg.is_some()
+        let src: str = jpeg ?? ""
+        let (m_file, l_file): (str, str) = copy_paths(root)
+        let st: std.sys.Stat = std.sys.Fs.stat(src)?
+        build_copies(src, m_file, .Some(l_file.clone()))
+        let m: bondcore.CopyHeader = header_of(m_file) ?? no_header()
+        assert m.width == 512u32
+        assert m.height == 341u32
+        assert m.first_edge == 1u32
+        assert m.last_edge == 512u32
+        assert m.size == st.len
+        assert m.date == st.modified.ns
+        assert !m.provisional
+        let l: bondcore.CopyHeader = header_of(l_file) ?? no_header()
+        assert l.width == 2048u32
+        assert l.height == 1365u32
+        assert l.first_edge == 1024u32
+        assert l.last_edge == 2048u32
+        assert l.size == st.len
+        assert l.date == st.modified.ns
+        assert !l.provisional
+        // The medium file holds the whole chain, and the sharp file only the 1024 and 2048 levels.
+        assert shapes(held(m)) == shapes(bondcore.levels(3000u32, 2000u32, 512u32))
+        assert shapes(held(l)) == "1024x682,2048x1365"
+    }
+}
+
+test "file_bytes_match_the_level_chain" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, bondnative.BondSys } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("lengths")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        assert have_ffmpeg()
+        let jpeg: Option<str> = make_jpeg(root, 3000u32, 2000u32)
+        assert jpeg.is_some()
+        let src: str = jpeg ?? ""
+        let (m_file, l_file): (str, str) = copy_paths(root)
+        build_copies(src, m_file, .Some(l_file.clone()))
+        let m: bondcore.CopyHeader = header_of(m_file) ?? no_header()
+        let l: bondcore.CopyHeader = header_of(l_file) ?? no_header()
+        assert m.width == 512u32
+        assert l.width == 2048u32
+        assert file_len(m_file) == .Some(expected_file_len(m))
+        assert file_len(l_file) == .Some(expected_file_len(l))
+        // The plan's 0.7 + 2.8 MB: a 1024 level is 700,416 bytes and a 2048 level 2,801,664.
+        assert bondcore.level_bytes(1024u32, 682u32) == 700_416u64
+        assert bondcore.level_bytes(2048u32, 1365u32) == 2_801_664u64
+        assert expected_file_len(l) == 64u64 + 700_416u64 + 2_801_664u64
+    }
+}
+
+test "levels_are_smallest_first" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, bondnative.BondSys } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("order")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        assert have_ffmpeg()
+        let jpeg: Option<str> = make_jpeg(root, 3000u32, 2000u32)
+        assert jpeg.is_some()
+        let src: str = jpeg ?? ""
+        let (m_file, _l_file): (str, str) = copy_paths(root)
+        build_copies(src, m_file, .None)
+        let m: bondcore.CopyHeader = header_of(m_file) ?? no_header()
+        let ls: Vec<bondcore.Level> = held(m)
+        assert ls.len() == 10u64
+        assert ls[0u64].w == 1u32 && ls[0u64].h == 1u32
+        assert bondcore.level_bytes(1u32, 1u32) == 16u64
+        let bytes: Vec<u8> = file_bytes(m_file)
+        // Halve the medium chain from its largest level down, exactly as the builder does: the
+        // first block after the header must be the 1x1 level's 16 bytes, and the last block the
+        // 512x341 level's.
+        let src_bytes: Vec<u8> = std.sys.Fs.read(src)?
+        let size: Option<(u32, u32)> = jpeg_info(src_bytes.view_of())
+        assert size.is_some()
+        let (w, h): (u32, u32) = size ?? (0u32, 0u32)
+        let rgba: Vec<u8> = Vec.filled(w.to_u64() * h.to_u64() * 4u64, 0u8)
+        assert jpeg_rgba(src_bytes.view_of(), 1u32, mut rgba)
+        let top: bondcore.Level = ls[ls.len() - 1u64]
+        let top_bytes: Vec<u8> = scaled(rgba.view_of(), w, h, top.w, top.h)
+        let cur: Vec<u8> = top_bytes.clone()
+        for step in 1..ls.len() {
+            let from: bondcore.Level = ls[ls.len() - step]
+            let to: bondcore.Level = ls[ls.len() - 1u64 - step]
+            let half: Vec<u8> = Vec.filled(to.w.to_u64() * to.h.to_u64() * 4u64, 0u8)
+            assert halve(cur.view_of(), from.w, from.h, mut half)
+            cur = move half
+        }
+        let one: Vec<u8> = Vec.filled(16u64, 0u8)
+        assert bc7(cur.view_of(), 1u32, 1u32, mut one)
+        assert std.bytes.eq(bytes.view_of()[64u64..80u64], one.view_of())
+        let last_bytes: u64 = bondcore.level_bytes(top.w, top.h)
+        let large: Vec<u8> = Vec.filled(last_bytes, 0u8)
+        assert bc7(top_bytes.view_of(), top.w, top.h, mut large)
+        let end: u64 = bytes.len()
+        assert std.bytes.eq(bytes.view_of()[end - last_bytes..end], large.view_of())
+    }
+}
+
+test "no_sharp_file_for_a_small_source" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, bondnative.BondSys } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("small")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        assert have_ffmpeg()
+        let jpeg: Option<str> = make_jpeg(root, 640u32, 480u32)
+        assert jpeg.is_some()
+        let src: str = jpeg ?? ""
+        let (m_file, l_file): (str, str) = copy_paths(root)
+        build_copies(src, m_file, .Some(l_file.clone()))
+        let m: bondcore.CopyHeader = header_of(m_file) ?? no_header()
+        assert m.width == 512u32
+        assert m.height == 384u32
+        assert m.first_edge == 1u32
+        assert m.last_edge == 512u32
+        assert shapes(held(m)) == shapes(bondcore.levels(640u32, 480u32, 512u32))
+        // A 640 px long edge has no level at or above 1024, so the sharp file is never created.
+        assert file_len(l_file).is_none()
+        assert header_of(l_file).is_none()
+    }
+}
+
+test "first_picture_uses_an_existing_copy" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, bondnative.BondSys } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("existing")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        assert have_ffmpeg()
+        let jpeg: Option<str> = make_jpeg(root, 3000u32, 2000u32)
+        assert jpeg.is_some()
+        let src: str = jpeg ?? ""
+        let (m_file, _l_file): (str, str) = copy_paths(root)
+        build_copies(src, m_file, .None)
+        let before: Vec<u8> = file_bytes(m_file)
+        assert before.len() > 64u64
+        // The source is gone (and never named again), so only the copy can answer.
+        let missing: str = std.path.join(root, "gone.jpg")
+        assert first_picture(missing, "cache-note", m_file)
+        assert file_bytes(m_file) == before
+    }
+}
+
+test "first_picture_builds_from_source" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, bondnative.BondSys } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("first")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        assert have_ffmpeg()
+        let jpeg: Option<str> = make_jpeg(root, 3000u32, 2000u32)
+        assert jpeg.is_some()
+        let src: str = jpeg ?? ""
+        let (m_file, l_file): (str, str) = copy_paths(root)
+        assert file_len(m_file).is_none()
+        assert first_picture(src, "cache-note", m_file)
+        let m: bondcore.CopyHeader = header_of(m_file) ?? no_header()
+        assert m.width == 512u32
+        assert m.height == 341u32
+        assert m.last_edge == 512u32
+        // `first_picture` asks for the medium copy only, so no sharp file is written.
+        assert file_len(l_file).is_none()
+    }
+}
+
+test "first_picture_is_false_for_a_missing_source" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, bondnative.BondSys } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("nothing")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let (m_file, l_file): (str, str) = copy_paths(root)
+        let missing: str = std.path.join(root, "gone.jpg")
+        assert !first_picture(missing, "cache-note", m_file)
+        assert file_len(m_file).is_none()
+        assert file_len(l_file).is_none()
+    }
+}
+
+test "a_second_build_overwrites" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, bondnative.BondSys } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("twice")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        assert have_ffmpeg()
+        let jpeg: Option<str> = make_jpeg(root, 3000u32, 2000u32)
+        assert jpeg.is_some()
+        let src: str = jpeg ?? ""
+        let (m_file, l_file): (str, str) = copy_paths(root)
+        build_copies(src, m_file, .Some(l_file.clone()))
+        let m: bondcore.CopyHeader = header_of(m_file) ?? no_header()
+        assert m.width == 512u32
+        assert file_len(m_file).is_some()
+        assert file_len(l_file).is_some()
+        let m_len: Option<u64> = file_len(m_file)
+        let l_len: Option<u64> = file_len(l_file)
+        let m_bytes: Vec<u8> = file_bytes(m_file)
+        build_copies(src, m_file, .Some(l_file.clone()))
+        assert file_len(m_file) == m_len
+        assert file_len(l_file) == l_len
+        assert file_bytes(m_file) == m_bytes
+        assert header_of(m_file).is_some()
+        assert header_of(l_file).is_some()
+    }
+}
+
+test "an_unreadable_source_writes_nothing" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, bondnative.BondSys } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("unreadable")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let src: str = std.path.join(root, "notes.txt")
+        std.sys.write_text(src, "not a picture\n")?
+        let (m_file, l_file): (str, str) = copy_paths(root)
+        build_copies(src, m_file, .Some(l_file.clone()))
+        assert file_len(m_file).is_none()
+        assert file_len(l_file).is_none()
+    }
+}
+
+test "a_thin_source_keeps_one_row" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, bondnative.BondSys } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("thin")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        assert have_ffmpeg()
+        let jpeg: Option<str> = make_jpeg(root, 5000u32, 20u32)
+        assert jpeg.is_some()
+        let src: str = jpeg ?? ""
+        let (m_file, l_file): (str, str) = copy_paths(root)
+        build_copies(src, m_file, .Some(l_file.clone()))
+        let m: bondcore.CopyHeader = header_of(m_file) ?? no_header()
+        let l: bondcore.CopyHeader = header_of(l_file) ?? no_header()
+        assert m.width == 512u32 && m.height == 2u32
+        assert l.width == 2048u32 && l.height == 8u32
+        assert shapes(held(m)) == shapes(bondcore.levels(5000u32, 20u32, 512u32))
+        assert shapes(held(l)) == "1024x4,2048x8"
+        assert file_len(m_file) == .Some(expected_file_len(m))
+        assert file_len(l_file) == .Some(expected_file_len(l))
+    }
+}
+
+test "scaled_averages_each_destination_rectangle" {
+    // Four opaque pixels: black, red, green, blue. One destination pixel is their mean.
+    let rgba: Vec<u8> = Vec.with_capacity(16u64)
+    rgba.push(0u8); rgba.push(0u8); rgba.push(0u8); rgba.push(255u8)
+    rgba.push(255u8); rgba.push(0u8); rgba.push(0u8); rgba.push(255u8)
+    rgba.push(0u8); rgba.push(255u8); rgba.push(0u8); rgba.push(255u8)
+    rgba.push(0u8); rgba.push(0u8); rgba.push(255u8); rgba.push(255u8)
+    let one: Vec<u8> = scaled(rgba.view_of(), 2u32, 2u32, 1u32, 1u32)
+    assert one.len() == 4u64
+    assert one[0u64] == 63u8
+    assert one[1u64] == 63u8
+    assert one[2u64] == 63u8
+    assert one[3u64] == 255u8
+    // A non-integer ratio still covers every source pixel: four columns to two.
+    let row: Vec<u8> = Vec.with_capacity(16u64)
+    for i in 0..4u64 {
+        row.push(if i < 2u64 { 0u8 } else { 200u8 })
+        row.push(0u8); row.push(0u8); row.push(255u8)
+    }
+    let two: Vec<u8> = scaled(row.view_of(), 4u32, 1u32, 2u32, 1u32)
+    assert two.len() == 8u64
+    assert two[0u64] == 0u8
+    assert two[4u64] == 200u8
+}
+
+test "scaled_copies_an_unchanged_size" {
+    let rgba: Vec<u8> = Vec.with_capacity(12u64)
+    for i in 0..3u64 {
+        rgba.push(i.to_u8()); rgba.push(2u8); rgba.push(3u8); rgba.push(255u8)
+    }
+    let same: Vec<u8> = scaled(rgba.view_of(), 3u32, 1u32, 3u32, 1u32)
+    assert same == rgba
+}
+
+test "the_medium_top_is_not_a_halving_step_of_the_decode" {
+    // 3000x2000 fits 512 at 512x341, but halving the decoded size never reaches it (it passes
+    // 375x250), so the largest level of each chain is resampled once and the rest halve from it.
+    // This pins why `scaled` exists; delete it if `levels` ever becomes a pure halving chain.
+    let lvs: Vec<bondcore.Level> = bondcore.levels(3000u32, 2000u32, 512u32)
+    let top: bondcore.Level = lvs[lvs.len() - 1u64]
+    assert (top.w, top.h) == (512u32, 341u32)
+    let halved_w: u32 = 3000u32
+    let halved_h: u32 = 2000u32
+    let reached: bool = false
+    for step in 0..16u64 {
+        halved_w = std.num.max(1u32, halved_w / 2u32)
+        halved_h = std.num.max(1u32, halved_h / 2u32)
+        if (halved_w, halved_h) == (512u32, 341u32) {
+            reached = true
+        }
+    }
+    assert !reached
+}
