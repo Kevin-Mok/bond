@@ -1,0 +1,222 @@
+/// The file picker bar's rules, ported from Fondly's `ui/pickbar.rs` tests under the same names.
+///
+/// Fondly checked the bar through a live `Runtime`; this card draws a `ui.View` the app owns, so
+/// the same rules are checked by mounting the bar in a headless `ui.Scene` and by the pure
+/// functions its drawing reads. Text editing and the initial focus belong to the app (the bar
+/// takes `State` by value and no `ui.Cmds`), so the tests read the name through `name_text` and
+/// take focus with `ui.Input.Focus`.
+namespace bondly
+
+/// A filter with one glob.
+priv fn pb_filter(label: str, glob: str) -> bondcore.Filter {
+    let globs: Vec<str> = Vec.new()
+    globs.push(glob.clone())
+    bondcore.Filter { label: label.clone(), globs }
+}
+
+/// A request as the bridge would hand it over: nothing accepts in a test, so `out` stays inside
+/// the temporary folder.
+priv fn pb_pick(mode: bondcore.PickMode, dir: str) -> bondcore.Pick {
+    let save: bool = mode is .Save
+    let filters: Vec<bondcore.Filter> = Vec.new()
+    filters.push(pb_filter("All files", "*"))
+    filters.push(pb_filter("Archives", "*.zip"))
+    bondcore.Pick {
+        mode,
+        multiple: !save,
+        out: std.path.join(dir.clone(), "answer"),
+        dir: .Some(dir.clone()),
+        name: "",
+        title: if save { "Save" } else { "Open" },
+        accept: if save { "Save" } else { "Open" },
+        filters,
+        filter: .Some(0u64),
+        overwrite: .None,
+    }
+}
+
+/// A picker state on the request's folder with the request, and its file name when saving.
+priv fn pb_state(p: bondcore.Pick, name: str) -> bondcore.State {
+    let entries: Vec<bondcore.Entry> = Vec.new()
+    let dir: str = match p.dir.clone() {
+        .Some(dir) => dir,
+        .None => "",
+    }
+    let s: bondcore.State = bondcore.State {
+        dir,
+        cell: 200.0,
+        visible: (0u64, 0u64),
+        win: (900.0, 120.0),
+        view: bondcore.PhotoView { zoom: 1.0, pan: (0.0, 0.0), quarter_turns: 0 },
+        entries,
+    }
+    s.pick = .Some(p.clone())
+    s.pick_name = name.clone()
+    s
+}
+
+/// Writes a file of `bytes` zero bytes under `root`.
+priv fn pb_file(root: str, name: str, bytes: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_atomic(std.path.join(root, name), Vec.filled(bytes, 0u8))?
+}
+
+/// A window state and every action the bar sent it, for the headless frame tests.
+priv struct PbApp {
+    s: bondcore.State,
+    sent: Vec<bondcore.Action> = Vec.new(),
+}
+
+/// Draws the bar, as the app draws it under the entries.
+priv fn pb_draw(app: PbApp, mut v: ui.View<bondcore.Action>) {
+    match app.s.pick.clone() {
+        .Some(p) => pickbar(app.s, p, mut v),
+        .None => (),
+    }
+}
+
+/// Records the bar's message, as the app's update answers it.
+priv fn pb_on(mut app: PbApp, move msg: bondcore.Action, move cmds: ui.Cmds<bondcore.Action>) -> ui.Cmds<bondcore.Action> {
+    app.sent.push(msg)
+    cmds
+}
+
+/// Draws one frame of `app`.
+priv fn pb_step(mut w: ui.Scene<bondcore.Action>, app: PbApp) {
+    let sh = ui.Window.headless(.Dark)
+    let text = ui.OutlineText {}
+    let _ = w.step_with(app, mut sh, text, pb_draw)
+}
+
+/// Mounts the bar for `s.pick` in a headless window and answers the scene.
+priv fn pb_mount(s: bondcore.State) -> ui.Scene<bondcore.Action> {
+    let w = ui.Scene.open<bondcore.Action>(64u64, 900.0, 120.0)
+    w.prefer(.Instant)
+    pb_step(mut w, PbApp { s: s.clone() })
+    w
+}
+
+/// The id of `key` in the committed frame, or none when it is not showing.
+priv fn pb_id(w: ui.Scene<bondcore.Action>, key: ui.Id) -> Option<ui.Id> {
+    let .Some(at) = w.slab.shown.find(key) else { return .None }
+    .Some(w.slab.shown.id[at])
+}
+
+test "overwrite_dialog_asks_and_focuses_cancel" {
+    let p: bondcore.Pick = pb_pick(.Save, "/tmp")
+    p.overwrite = .Some("/tmp/cards.zip")
+    match replace_ask(p.clone()) {
+        .Some(ask) => {
+            assert ask.name == "cards.zip"
+            assert ask.title == "Replace cards.zip?"
+            assert ask.note == "cards.zip already exists. The app will write over it."
+        },
+        .None => assert false,
+    }
+
+    let s: bondcore.State = pb_state(p, "")
+    let w = pb_mount(s.clone())
+    let dialog = ui.key("pick-replace-layer").child("pick-replace-center").child("pick-replace-dialog")
+    let keep = dialog.child("pick-replace-actions").child("pick-keep")
+    let replace = dialog.child("pick-replace-actions").child("pick-replace")
+    assert w.slab.shown.find(dialog) != .None
+    assert w.slab.shown.find(keep) != .None
+    assert w.slab.shown.find(replace) != .None
+
+    // Cancel comes before Replace, so it is the default answer.
+    let .Some(at) = w.slab.shown.find(keep) else { assert false; return }
+    let .Some(rat) = w.slab.shown.find(replace) else { assert false; return }
+    assert at < rat
+
+    let .Some(keep_id) = pb_id(w, keep) else { assert false; return }
+    let app = PbApp { s: s.clone() }
+    w.input_with(mut app, .Focus { id: keep_id }, pb_draw, pb_on)
+    pb_step(mut w, app)
+    assert ui.Scene.focused(w) == keep_id
+}
+
+test "save_bar_has_a_focused_name_field" {
+    let s: bondcore.State = pb_state(pb_pick(.Save, "/tmp"), "cards-1.0.0.zip")
+    assert name_text(s.clone()) == "cards-1.0.0.zip"
+
+    let w = pb_mount(s.clone())
+    let name = ui.key("pick-bar").child("pick-name")
+    assert w.slab.shown.find(name) != .None
+    assert w.slab.shown.find(name.child("pick-name-text")) != .None
+
+    let .Some(field) = pb_id(w, name) else { assert false; return }
+    let app = PbApp { s: s.clone() }
+    w.input_with(mut app, .Focus { id: field }, pb_draw, pb_on)
+    pb_step(mut w, app)
+    assert ui.Scene.focused(w) == field
+}
+
+test "enter_in_the_name_field_accepts" {
+    let s: bondcore.State = pb_state(pb_pick(.Save, "/tmp"), "a.zip")
+    let w = pb_mount(s.clone())
+    let accept = ui.key("pick-bar").child("pick-accept")
+    let .Some(at) = w.slab.shown.find(accept) else { assert false; return }
+    let id: ui.Id = w.slab.shown.id[at]
+
+    let app = PbApp { s: s.clone() }
+    w.input_with(mut app, .Activate { id }, pb_draw, pb_on)
+    pb_step(mut w, app)
+    assert app.sent.len() == 1u64
+    assert app.sent[0u64] == .PickAccept
+
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("pickbar-enter")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let dir: str = std.r#test.TempDir.path(d)
+        pb_file(dir.clone(), "a.zip", 3u64)?
+        let s: bondcore.State = pb_state(pb_pick(.Save, dir.clone()), "a.zip")
+        let effects: Vec<bondcore.Effect> = bondcore.pick_accept(mut s)
+        assert effects.is_empty()
+        assert s.error == .None
+        match s.pick.clone() {
+            .Some(p) => assert p.overwrite == .Some(std.path.join(dir, "a.zip")),
+            .None => assert false,
+        }
+    }
+}
+
+test "open_bar_has_no_name_field" {
+    let s: bondcore.State = pb_state(pb_pick(.Open, "/tmp"), "")
+    let w = pb_mount(s)
+    assert w.slab.shown.find(ui.key("pick-name")) == .None
+    assert w.slab.shown.find(ui.key("pick-bar").child("pick-filter")) != .None
+    assert w.slab.shown.find(ui.key("pick-bar").child("pick-cancel")) != .None
+    assert w.slab.shown.find(ui.key("pick-bar").child("pick-accept")) != .None
+}
+
+test "filter_button_changes_the_grid" {
+    let p: bondcore.Pick = pb_pick(.Open, "/tmp")
+    assert filter_label(p.clone()) == .Some("All files")
+    assert filter_next(p.clone()) == .Some(1u64)
+
+    let s: bondcore.State = pb_state(p.clone(), "")
+    let w = pb_mount(s.clone())
+    let filter = ui.key("pick-bar").child("pick-filter")
+    let .Some(at) = w.slab.shown.find(filter) else { assert false; return }
+    let id: ui.Id = w.slab.shown.id[at]
+    let app = PbApp { s }
+    w.input_with(mut app, .Activate { id }, pb_draw, pb_on)
+    pb_step(mut w, app)
+    assert app.sent.len() == 1u64
+    assert app.sent[0u64] == .PickFilter(1u64)
+
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("pickbar-filter")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let dir: str = std.r#test.TempDir.path(d)
+        pb_file(dir.clone(), "a.zip", 3u64)?
+        pb_file(dir.clone(), "b.jpg", 3u64)?
+        let s: bondcore.State = pb_state(pb_pick(.Open, dir.clone()), "")
+        bondcore.pick_filter(mut s, 1u64)
+        assert s.entries.len() == 1u64
+        assert s.entries[0u64].name == "a.zip"
+        match s.pick.clone() {
+            .Some(q) => assert q.filter == .Some(1u64),
+            .None => assert false,
+        }
+    }
+}

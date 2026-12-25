@@ -1,5 +1,230 @@
-/// The file picker bar, ported from Fondly's `ui/pickbar.rs`. Stub: the `view-pickbar` card fills it in.
+/// The file picker bar, ported from Fondly's `ui/pickbar.rs`. Card `view-pickbar`.
+///
+/// The bar sits under the entries: a Save shows the file name it would write, then the filter
+/// button, Cancel and the accept button. A Save that would replace a file asks over the window
+/// first, with Cancel as the default answer. The app draws the grid and then this, and owns the
+/// keyboard that types into `State.pick_name` and the first focus, because `pickbar` takes `State`
+/// by value and no `ui.Cmds`.
 namespace bondly
 
+/// The height of the bar's controls, in points.
+pub const PICK_CONTROL_H: f32 = 28.0
+/// The height of the bar, in points: taller than the status bar, as it holds a name.
+pub const PICK_BAR_H: f32 = 44.0
+/// The width of the Save name field, in points.
+pub const PICK_NAME_W: f32 = 420.0
+priv const PICK_CONTROL_PAD: f32 = 12.0
+priv const PICK_FIELD_PAD: f32 = 8.0
+priv const PICK_RADIUS: f32 = 6.0
+
+/// The bar's "surface", "raised", "border", "text", "muted" and "accent", from Fondly's
+/// `theme.rs`, as the sidebar and dialogs use them.
+priv fn pk_surface() -> ui.Color { ui.Color.srgb(0x16u8, 0x18u8, 0x1bu8, 1.0) }
+priv fn pk_raised() -> ui.Color { ui.Color.srgb(0x1du8, 0x20u8, 0x24u8, 1.0) }
+priv fn pk_border() -> ui.Color { ui.Color.srgb(0x2au8, 0x2eu8, 0x33u8, 1.0) }
+priv fn pk_text() -> ui.Color { ui.Color.srgb(0xe6u8, 0xe8u8, 0xebu8, 1.0) }
+priv fn pk_muted() -> ui.Color { ui.Color.srgb(0x8bu8, 0x92u8, 0x9au8, 1.0) }
+priv fn pk_accent() -> ui.Color { ui.Color.srgb(0x4cu8, 0x8du8, 0xffu8, 1.0) }
+
+/// The replace question's texts: the file that would be written over.
+@derive(Eq, Show)
+pub struct ReplaceAsk { name: str, title: str, note: str }
+
+/// The file name a Save would write: the bar's first tab stop.
+pub fn name_text(s: bondcore.State) -> str {
+    s.pick_name.clone()
+}
+
+/// The label of the filter in use, or of the first one when the request names none.
+pub fn filter_label(p: bondcore.Pick) -> Option<str> {
+    let chosen: Option<bondcore.Filter> = match p.filter {
+        .Some(index) => p.filters.get_cloned(index),
+        .None => .None,
+    }
+    match chosen {
+        .Some(f) => .Some(f.label.clone()),
+        .None => match p.filters.get_cloned(0u64) {
+            .Some(f) => .Some(f.label.clone()),
+            .None => .None,
+        },
+    }
+}
+
+/// The filter a press on the filter button picks: the next one, wrapping around.
+pub fn filter_next(p: bondcore.Pick) -> Option<u64> {
+    if p.filters.is_empty() {
+        return .None
+    }
+    let at: u64 = match p.filter {
+        .Some(index) => index,
+        .None => 0u64,
+    }
+    .Some((at + 1u64) % p.filters.len())
+}
+
+/// Whether the picker has anything to answer with, so the accept button is not muted.
+pub fn can_accept(s: bondcore.State) -> bool {
+    !bondcore.pick_choice(s).is_empty()
+}
+
+/// The replace question, or none when no file would be written over.
+pub fn replace_ask(p: bondcore.Pick) -> Option<ReplaceAsk> {
+    let path: str = match p.overwrite.clone() {
+        .Some(path) => path,
+        .None => return .None,
+    }
+    let name: str = file_label(path)
+    .Some(ReplaceAsk {
+        title: "Replace ${name}?",
+        note: "${name} already exists. The app will write over it.",
+        name,
+    })
+}
+
+/// One bar button: accent when it is the accept button and something can be accepted.
+priv fn pk_button(mut v: ui.View<bondcore.Action>, key: str, caption: str, primary: bool, move action: bondcore.Action) {
+    let fill: ui.Color = if primary { pk_accent() } else { pk_raised() }
+    let st: ui.StyleId = v.style(ui.Style {
+        bg: .Some(fill),
+        radius: PICK_RADIUS,
+        pad: ui.Insets.xy(PICK_CONTROL_PAD, 0.0),
+        hover_bg: .Some(if primary { pk_accent() } else { pk_border() }),
+    })
+    let ink: ui.StyleId = v.style(ui.Style {
+        color: .Some(if primary { pk_text() } else { pk_muted() }),
+        font: ui.Font.sized(12.0, ui.FACE_MEDIUM),
+    })
+    v.row(key, ui.Box {
+        h: .Fixed { pt: PICK_CONTROL_H },
+        style: st,
+        align: .Center,
+    }) { mut v =>
+        v.on_click(move action)
+        v.text("label", caption.clone(), ink)
+    }
+}
+
+/// The file name a Save would write. A press on it is handed to the app (which owns the text
+/// field and its focus), so it is a tab stop that re-lists the folder with the current filter.
+priv fn pk_name_field(s: bondcore.State, mut v: ui.View<bondcore.Action>) {
+    let st: ui.StyleId = v.style(ui.Style {
+        bg: .Some(pk_raised()),
+        border_w: 1.0,
+        border: .Some(pk_border()),
+        radius: PICK_RADIUS,
+        pad: ui.Insets.xy(PICK_FIELD_PAD, 0.0),
+    })
+    let ink: ui.StyleId = v.style(ui.Style {
+        color: .Some(pk_text()),
+        font: ui.Font.sized(12.0, ui.FACE_REGULAR),
+    })
+    v.row("pick-name", ui.Box {
+        w: .Fixed { pt: PICK_NAME_W },
+        h: .Fixed { pt: PICK_CONTROL_H },
+        style: st,
+        align: .Center,
+    }) { mut v =>
+        v.on_click(.Rescan)
+        v.text("pick-name-text", name_text(s), ink)
+    }
+}
+
+/// The bar under the entries: name field, filter, Cancel and the accept button.
+priv fn pk_draw_bar(s: bondcore.State, p: bondcore.Pick, mut v: ui.View<bondcore.Action>) {
+    let save: bool = p.mode is .Save
+    let label: Option<str> = filter_label(p)
+    let next: u64 = match filter_next(p) {
+        .Some(next) => next,
+        .None => 0u64,
+    }
+    let accept: str = p.accept.clone()
+    let bar: ui.StyleId = v.style(ui.Style {
+        bg: .Some(pk_surface()),
+        border_w: 1.0,
+        border: .Some(pk_border()),
+        pad: ui.Insets.xy(PICK_CONTROL_PAD, 0.0),
+    })
+    v.row("pick-bar", ui.Box {
+        w: .Fill,
+        h: .Fixed { pt: PICK_BAR_H },
+        gap: 8.0,
+        style: bar,
+        align: .Center,
+    }) { mut v =>
+        if save {
+            pk_name_field(s, mut v)
+        }
+        // The buttons sit at the right, as Cancel and the accept button in a dialog do.
+        v.spacer("pick-gap", .Fill, .Fill)
+        match label.clone() {
+            .Some(label) => {
+                pk_button(mut v, "pick-filter", "Filter: ${label}", false, .PickFilter(next))
+            },
+            .None => (),
+        }
+        pk_button(mut v, "pick-cancel", "Cancel", false, .PickCancel)
+        pk_button(mut v, "pick-accept", accept.clone(), can_accept(s), .PickAccept)
+    }
+}
+
+/// "Replace NAME?", over the whole window. Cancel has the normal color and the first button,
+/// so it is the default answer; the scrim cancels too.
+priv fn pk_draw_replace(ask: ReplaceAsk, mut v: ui.View<bondcore.Action>) {
+    let scrim: ui.StyleId = v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 0.45)),
+        pad: ui.Insets.zero(),
+    })
+    let panel: ui.StyleId = v.style(ui.Style {
+        bg: .Some(pk_surface()),
+        border_w: 1.0,
+        border: .Some(pk_border()),
+        radius: PICK_RADIUS,
+        pad: ui.Insets.all(18.0),
+    })
+    let title_ink: ui.StyleId = v.style(ui.Style {
+        color: .Some(pk_text()),
+        font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD),
+    })
+    let note_ink: ui.StyleId = v.style(ui.Style {
+        color: .Some(pk_muted()),
+        font: ui.Font.sized(11.0, ui.FACE_REGULAR),
+    })
+    v.stack("pick-replace-layer", ui.Box.fill(), |mut v| {
+        v.rect("pick-replace-scrim", ui.Box { style: scrim, w: .Fill, h: .Fill })
+        v.on_click(.PickKeep)
+        v.col("pick-replace-center", ui.Box {
+            w: .Fill,
+            h: .Fill,
+            align: .Center,
+            justify: .Center,
+        }) { mut v =>
+            v.col("pick-replace-dialog", ui.Box {
+                w: .Fixed { pt: DIALOG_W },
+                h: .Hug,
+                gap: 12.0,
+                style: panel,
+            }) { mut v =>
+                v.text("pick-replace-title", ask.title.clone(), title_ink)
+                v.text("pick-replace-note", ask.note.clone(), note_ink)
+                v.row("pick-replace-actions", ui.Box {
+                    w: .Fill,
+                    h: .Hug,
+                    gap: 8.0,
+                    justify: .End,
+                }) { mut v =>
+                    pk_button(mut v, "pick-keep", "Cancel", false, .PickKeep)
+                    pk_button(mut v, "pick-replace", "Replace", true, .PickOverwrite)
+                }
+            }
+        }
+    })
+}
+
+/// The bar and, when a Save would replace a file, its replace question.
 pub fn pickbar(s: bondcore.State, p: bondcore.Pick, mut v: ui.View<bondcore.Action>) {
+    pk_draw_bar(s, p, mut v)
+    match replace_ask(p) {
+        .Some(ask) => pk_draw_replace(ask, mut v),
+        .None => (),
+    }
 }
