@@ -1,0 +1,97 @@
+namespace bondcore
+
+/// The preferences a window starts with, in the order every list draws its columns.
+priv fn default_prefs() -> Prefs {
+    let columns: Vec<Column> = Vec.new()
+    columns.push(.Name)
+    columns.push(.Ext)
+    columns.push(.Modified)
+    columns.push(.Created)
+    columns.push(.Size)
+    Prefs { layout: .Grid, thumbs: true, sort: .DateDesc, columns }
+}
+
+priv fn ext_entry(name: str, kind: Kind) -> Entry {
+    Entry { path: name.clone(), name: name.clone(), kind, mtime: 1, taken: 1, size: 1 }
+}
+
+test "prefs_round_trip" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("prefs")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let file: str = std.path.join(std.r#test.TempDir.path(d), "view")
+        let columns: Vec<Column> = Vec.new()
+        columns.push(.Name)
+        columns.push(.Modified)
+        columns.push(.Items)
+        let want: Prefs = Prefs { layout: .List, thumbs: false, sort: .ExtAsc, columns }
+        save_prefs(file.clone(), want.clone())
+        assert load_prefs(file.clone(), default_prefs()) == want
+        let body: str = std.sys.Fs.read_text(file.clone())?
+        assert body == "layout=list\nthumbs=false\nsort=ExtAsc\ncolumns=Name,Modified,Items\n"
+        assert !(std.sys.Fs.exists("${file}.tmp")?)
+    }
+}
+
+test "saved_columns_always_hold_name" {
+    assert columns_from("Size").is_none()
+    let want: Vec<Column> = Vec.new()
+    want.push(.Name)
+    want.push(.Size)
+    assert columns_from("Name,Size") == .Some(want)
+}
+
+test "bad_prefs_give_the_default" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bad-prefs")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let missing: str = std.path.join(std.r#test.TempDir.path(d), "missing")
+        let fallback: Prefs = default_prefs()
+        assert load_prefs(missing, fallback.clone()) == fallback
+
+        let bodies: Vec<str> = Vec.new()
+        bodies.push("wat=1\n")
+        bodies.push("layout=Diagonal\n")
+        bodies.push("thumbs=true\nthumbs=maybe\n")
+        bodies.push("sort=Sideways\n")
+        bodies.push("columns=Name,Nope\n")
+        bodies.push("columns=\n")
+        for body in bodies {
+            let file: str = std.path.join(std.r#test.TempDir.path(d), "bad")
+            std.sys.write_text(file.clone(), body.clone())?
+            assert load_prefs(file, fallback.clone()) == fallback
+        }
+    }
+}
+
+test "ext_text_cases" {
+    assert ext_text(ext_entry("a.JPG", .Image)) == "jpg"
+    assert ext_text(ext_entry("b.JpEg", .Image)) == "jpeg"
+    assert ext_text(ext_entry("x.tar.gz", .Other)) == "gz"
+    assert ext_text(ext_entry("Makefile", .Other)) == ""
+    assert ext_text(ext_entry(".env", .Other)) == ""
+    assert ext_text(ext_entry("a.", .Other)) == ""
+    assert ext_text(ext_entry("folder.jpg", .Folder)) == ""
+}
+
+test "date_label_uses_local_time" {
+    provide { std.sys.Clock.Live } {
+        // 2026-12-23 15:01:00 UTC.
+        let secs: i64 = 1_798_038_060
+        let ts: std.time.Timestamp = std.time.Timestamp { ns: secs.saturating_mul(1_000_000_000) }
+        let here: std.time.DateTime = std.time.local(ts)?
+        let want: str = std.time.format_civil(here, "%Y-%m-%d %H:%M")
+        assert date_label(secs)? == want
+        let utc: str = std.time.format_civil(std.time.utc(ts), "%Y-%m-%d %H:%M")
+        if std.sys.Clock.zone_offset(ts)? != 0i64 {
+            // The label follows the OS time zone, never UTC.
+            assert date_label(secs)? != utc
+        }
+        for s in [0i64, secs] {
+            let label: str = date_label(s)?
+            assert label.len == 16
+            assert label.byte(10) == ' '
+            assert label.byte(13) == ':'
+        }
+    }
+}

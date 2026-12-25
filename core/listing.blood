@@ -1,17 +1,190 @@
-/// Preferences and list labels, ported from Fondly's `src/listing.rs`. Stub: the `prefs-labels` card fills it in.
+/// Preferences and list labels, ported from Fondly's `src/listing.rs`.
 namespace bondcore
 
-pub fn load_prefs(file: str, fallback: Prefs) -> Prefs {
-    fallback.clone()
+/// The saved choices, or `fallback` for whatever is missing or not valid.
+pub fn load_prefs(file: str, fallback: Prefs) -> Prefs needs { std.sys.Fs } {
+    let text: str = try { std.sys.Fs.read_text(file)? } catch {
+        std.sys.IoError { .. } => return fallback.clone(),
+        std.Malformed { .. } => return fallback.clone(),
+    }
+    let prefs: Prefs = fallback.clone()
+    for line in text.lines() {
+        let pair: std.text.Pair = std.text.split_once(line, "=") ?? return fallback.clone()
+        let key: str = pair.before.clone()
+        let value: str = pair.after.clone()
+        if key == "layout" {
+            let layout: Layout = layout_from(value) ?? return fallback.clone()
+            prefs.layout = layout
+        } else if key == "thumbs" {
+            let thumbs: bool = thumbs_from(value) ?? return fallback.clone()
+            prefs.thumbs = thumbs
+        } else if key == "sort" {
+            let sort: Sort = sort_from(value) ?? return fallback.clone()
+            prefs.sort = sort
+        } else if key == "columns" {
+            let columns: Vec<Column> = columns_from(value) ?? return fallback.clone()
+            prefs.columns = columns
+        } else {
+            return fallback.clone()
+        }
+    }
+    prefs
 }
 
-pub fn save_prefs(file: str, p: Prefs) {
+/// Writes `p` as four `key=value` lines, creating the folder when it is missing.
+pub fn save_prefs(file: str, p: Prefs) needs { std.sys.Fs } {
+    let names: Vec<str> = Vec.with_capacity(p.columns.len())
+    for column in p.columns {
+        names.push(column_name(column))
+    }
+    let thumbs: str = if p.thumbs { "true" } else { "false" }
+    let body: str = "layout=${layout_name(p.layout)}\nthumbs=$thumbs\nsort=${sort_name(p.sort)}\ncolumns=${std.text.join(names, ",")}\n"
+    let parent: str = std.path.parent(file) ?? ""
+    if parent.len > 0 {
+        std.sys.Fs.make_dir_all(parent) ?? ()
+    }
+    let bytes: Vec<u8> = std.bytes.of_str(body)
+    std.sys.Fs.write_atomic(file, bytes.view_of()) ?? ()
 }
 
+/// Lowercase extension without the dot: "jpg", "zip". Empty for folders and names without one.
 pub fn ext_text(e: Entry) -> str {
-    ""
+    if e.kind is .Folder {
+        return ""
+    }
+    let dot: u64 = std.text.rfind(e.name, ".") ?? return ""
+    if dot == 0u64 || dot + 1u64 == e.name.len {
+        return ""
+    }
+    std.text.ascii_lower_str(e.name[dot + 1u64..].clone())
 }
 
-pub fn date_label(seconds: i64) -> str {
-    ""
+/// Local time, "2026-12-23 15:01".
+pub fn date_label(seconds: i64) -> str needs { std.sys.Clock } fails { std.sys.IoError } {
+    let ts: std.time.Timestamp = std.time.Timestamp { ns: seconds.saturating_mul(1_000_000_000) }
+    let at: std.time.DateTime = std.time.local(ts)?
+    std.time.format_civil(at, "%Y-%m-%d %H:%M")
+}
+
+/// The saved layout as the words a prefs file holds.
+priv fn layout_name(layout: Layout) -> str {
+    match layout {
+        .Grid => "grid",
+        .List => "list",
+    }
+}
+
+priv fn layout_from(value: str) -> Option<Layout> {
+    if value == "grid" {
+        .Some(.Grid)
+    } else if value == "list" {
+        .Some(.List)
+    } else {
+        .None
+    }
+}
+
+priv fn thumbs_from(value: str) -> Option<bool> {
+    if value == "true" {
+        .Some(true)
+    } else if value == "false" {
+        .Some(false)
+    } else {
+        .None
+    }
+}
+
+priv fn sort_name(sort: Sort) -> str {
+    match sort {
+        .DateDesc => "DateDesc",
+        .DateAsc => "DateAsc",
+        .NameAsc => "NameAsc",
+        .NameDesc => "NameDesc",
+        .SizeDesc => "SizeDesc",
+        .SizeAsc => "SizeAsc",
+        .TypeAsc => "TypeAsc",
+        .TypeDesc => "TypeDesc",
+        .ModifiedDesc => "ModifiedDesc",
+        .ModifiedAsc => "ModifiedAsc",
+        .CreatedDesc => "CreatedDesc",
+        .CreatedAsc => "CreatedAsc",
+        .ExtAsc => "ExtAsc",
+        .ExtDesc => "ExtDesc",
+    }
+}
+
+priv fn sort_from(value: str) -> Option<Sort> {
+    if value == "DateDesc" {
+        .Some(.DateDesc)
+    } else if value == "DateAsc" {
+        .Some(.DateAsc)
+    } else if value == "NameAsc" {
+        .Some(.NameAsc)
+    } else if value == "NameDesc" {
+        .Some(.NameDesc)
+    } else if value == "SizeDesc" {
+        .Some(.SizeDesc)
+    } else if value == "SizeAsc" {
+        .Some(.SizeAsc)
+    } else if value == "TypeAsc" {
+        .Some(.TypeAsc)
+    } else if value == "TypeDesc" {
+        .Some(.TypeDesc)
+    } else if value == "ModifiedDesc" {
+        .Some(.ModifiedDesc)
+    } else if value == "ModifiedAsc" {
+        .Some(.ModifiedAsc)
+    } else if value == "CreatedDesc" {
+        .Some(.CreatedDesc)
+    } else if value == "CreatedAsc" {
+        .Some(.CreatedAsc)
+    } else if value == "ExtAsc" {
+        .Some(.ExtAsc)
+    } else if value == "ExtDesc" {
+        .Some(.ExtDesc)
+    } else {
+        .None
+    }
+}
+
+priv fn column_name(column: Column) -> str {
+    match column {
+        .Name => "Name",
+        .Ext => "Ext",
+        .Modified => "Modified",
+        .Created => "Created",
+        .Size => "Size",
+        .Length => "Length",
+        .Items => "Items",
+    }
+}
+
+priv fn column_from(value: str) -> Option<Column> {
+    if value == "Name" {
+        .Some(.Name)
+    } else if value == "Ext" {
+        .Some(.Ext)
+    } else if value == "Modified" {
+        .Some(.Modified)
+    } else if value == "Created" {
+        .Some(.Created)
+    } else if value == "Size" {
+        .Some(.Size)
+    } else if value == "Length" {
+        .Some(.Length)
+    } else if value == "Items" {
+        .Some(.Items)
+    } else {
+        .None
+    }
+}
+
+/// The columns a saved value names, or `.None` unless it holds `Name`.
+priv fn columns_from(value: str) -> Option<Vec<Column>> {
+    let columns: Vec<Column> = Vec.new()
+    for name in value.split(",") {
+        let column: Column = column_from(name) ?? return .None
+        columns.push(column)
+    }
+    if columns.contains(.Name) { .Some(columns) } else { .None }
 }
