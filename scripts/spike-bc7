@@ -155,7 +155,7 @@ mp=$(awk -F= '/^mp_per_s=/{print $2}' "$out/mp.txt")
 [ -n "$mp" ] || { echo "error: the generator printed no mp_per_s" >&2; exit 1; }
 
 # 2. The spike app.
-blood build bondly.spike_bc7.main -o "$out/spike-bc7"
+blood build bond.spike_bc7.main -o "$out/spike-bc7"
 
 # 3. One live run on :1, falling back to a dedicated Xvfb only when :1 cannot open a window.
 display=:1
@@ -176,11 +176,11 @@ pid=$!
 # The app paints its live window for a few seconds; wait for it, then capture that window.
 found=""
 for _ in $(seq 1 120); do
-    if DISPLAY=$display xdotool search --name "bondly bc7 spike" >/dev/null 2>&1; then found=1; break; fi
+    if DISPLAY=$display xdotool search --name "bond bc7 spike" >/dev/null 2>&1; then found=1; break; fi
     sleep 0.2
 done
 if [ -n "$found" ]; then
-    wid=$(DISPLAY=$display xdotool search --name "bondly bc7 spike" | head -1)
+    wid=$(DISPLAY=$display xdotool search --name "bond bc7 spike" | head -1)
     # A Vulkan swapchain's pixels are not in the window's X pixmap, so capture the composited
     # screen after raising the window and crop to its geometry.
     DISPLAY=$display xdotool windowraise "$wid" >/dev/null 2>&1 || true

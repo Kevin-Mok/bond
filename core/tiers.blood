@@ -1,4 +1,4 @@
-/// Which copies a tile should load, and when. New in Bondly. Card `tiers`.
+/// Which copies a tile should load, and when. New in Bond. Card `tiers`.
 ///
 /// A look's visible span is `first..last`, with `last` exclusive. One screen is `cols * rows`
 /// tiles; the look-ahead is two screens each side. The rest of the folder waits for S copies

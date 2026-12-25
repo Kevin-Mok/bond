@@ -3,7 +3,7 @@ namespace bondcore
 /// A state with the fields `on_key` reads, on the given screen.
 priv fn keys_state(screen: Screen) -> State {
     State {
-        dir: "/tmp/bondly-keys",
+        dir: "/tmp/bond-keys",
         screen: screen,
         cell: 200.0,
         visible: (0u64, 1u64),
@@ -41,7 +41,7 @@ priv fn keys_alt(k: Key) -> KeyPress {
 priv fn keys_confirming() -> State {
     let s: State = keys_state(Screen.Grid)
     let paths: Vec<str> = Vec.new()
-    paths.push("/tmp/bondly-keys/a.jpg")
+    paths.push("/tmp/bond-keys/a.jpg")
     s.confirm_delete = .Some(paths)
     s
 }
@@ -62,7 +62,7 @@ priv fn keys_picking(pick: Pick) -> State {
 
 /// A picker with nothing filled in yet.
 priv fn keys_pick() -> Pick {
-    Pick { mode: PickMode.Open, out: "/tmp/bondly-keys/answer" }
+    Pick { mode: PickMode.Open, out: "/tmp/bond-keys/answer" }
 }
 
 test "command_zoom_keys_work_on_both_screens" {
@@ -259,9 +259,9 @@ test "pick_space_previews_until_typing_starts" {
 
 test "the_overwrite_question_keeps_its_escape" {
     let pick: Pick = keys_pick()
-    pick.overwrite = .Some("/tmp/bondly-keys/answer")
+    pick.overwrite = .Some("/tmp/bond-keys/answer")
     assert on_key(keys_picking(pick), keys_plain(Key.Escape)) == [Action.PickKeep]
     let again: Pick = keys_pick()
-    again.overwrite = .Some("/tmp/bondly-keys/answer")
+    again.overwrite = .Some("/tmp/bond-keys/answer")
     assert on_key(keys_picking(again), keys_text("q")).len() == 0
 }

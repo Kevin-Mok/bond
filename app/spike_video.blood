@@ -1,8 +1,8 @@
-/// `video-spike`: one mpv player drawing into a child X11 window inside a Bondly window, with the
+/// `video-spike`: one mpv player drawing into a child X11 window inside a Bond window, with the
 /// plan's 44 pt controls bar below it, the halfway picture until the player reports `Loaded`, and a
 /// full screen mode that hides the bar after 2 s and grows the video into its place. It logs every
 /// key and every geometry change with a timestamp, so `scripts/spike-video` can gate the run.
-namespace bondly.spike_video
+namespace bond.spike_video
 
 const DIR: str = "build/spike-video"
 const W_PT: f32 = 1280.0
@@ -29,7 +29,7 @@ const EV_KEY: u32 = 7u32
 /// `ui.engine.EV_TEXT`: a printable key, with its Unicode scalar in `b`.
 const EV_TEXT: u32 = 8u32
 const EVENTS: u64 = 64u64
-const TITLE: str = "bondly video spike"
+const TITLE: str = "bond video spike"
 const BG: (u8, u8, u8) = (12u8, 13u8, 16u8)
 const BAR_BG: (u8, u8, u8) = (24u8, 27u8, 34u8)
 const SEEK_BG: (u8, u8, u8) = (96u8, 102u8, 116u8)
@@ -274,7 +274,7 @@ fn end_text(r: bvnative.EndReason) -> str {
     }
 }
 
-/// Starts mpv on `clip`, drawing into `win` (a child window of the Bondly window).
+/// Starts mpv on `clip`, drawing into `win` (a child window of the Bond window).
 fn open_player(win: u64, clip: str) -> Option<bvnative.Player> needs { bvnative.MpvSys, std.sys.Stdio } {
     let opts: Vec<(str, str)> = [
         ("config", "no"),

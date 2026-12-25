@@ -1,8 +1,8 @@
 /// The list's rules, ported from Fondly's `ui/list.rs` tests under their names where they carry
-/// over. Fondly checked them through a live `Runtime` and clicks; Bondly's card draws a `View`
+/// over. Fondly checked them through a live `Runtime` and clicks; Bond's card draws a `View`
 /// the app owns, so the same rules are checked on the pure functions the drawing uses, and
 /// `ext_label_cases` comes from `ui/tile.rs`.
-namespace bondly
+namespace bond
 
 /// The columns every list shows before the user turns on Length or Items.
 priv fn lt_columns() -> Vec<bondcore.Column> {

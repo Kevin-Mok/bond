@@ -4,7 +4,7 @@
 /// The app draws the grid or viewer, then `dialogs` over it. The New file and New folder dialog
 /// shows the typed name and its error; the keyboard that types into `State.name_edit` stays in the
 /// app. The tile menu opens on the entry `open_menu` already selected, so a row sends one action.
-namespace bondly
+namespace bond
 
 /// The width of a dialog panel, in points.
 pub const DIALOG_W: f32 = 360.0

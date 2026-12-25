@@ -1,6 +1,6 @@
-Do join stage 2 from plans/bondly.md and nothing else: fill `native/build.blood` and add `native/build_tests.blood`.
+Do join stage 2 from plans/bond.md and nothing else: fill `native/build.blood` and add `native/build_tests.blood`.
 
-1. Read `plans/bondly.md` (Contract, "native/build.blood", the copy-file table, Risks), `core/copyfile.blood`, `native/shim.blood`, `native/build.blood`, `native/shim.c` (the four decode/halve/BC7 runs) and `.agents/skills/blood-tui/SKILL.md` plus `references/traps.md`. Do not read `/home/kevin/coding/fondly/.local`.
+1. Read `plans/bond.md` (Contract, "native/build.blood", the copy-file table, Risks), `core/copyfile.blood`, `native/shim.blood`, `native/build.blood`, `native/shim.c` (the four decode/halve/BC7 runs) and `.agents/skills/blood-tui/SKILL.md` plus `references/traps.md`. Do not read `/home/kevin/coding/fondly/.local`.
 2. Work only under your current folder; run `pwd` first. Edit only `native/build.blood` and `native/build_tests.blood`. Signatures are fixed; add the `needs`/`fails` the compiler asks for.
 3. Blood is newer than your training. Do not guess syntax or APIs: use `blood guide TOPIC`, `blood map --sig 'NAME.*'`, or grep in `.ref/blood/pkg`. Export `PATH="$HOME/.blood/bin:$PATH" BLOOD_CC="$PWD/scripts/cc"`, run `scripts/vendor` once first.
 

@@ -1,4 +1,4 @@
 /// The window entry point belongs here; `bootstrap-contract` and the join step add it.
-namespace bondly
+namespace bond
 
 pub const PRESENT: bool = true

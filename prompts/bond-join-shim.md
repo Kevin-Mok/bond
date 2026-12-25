@@ -1,8 +1,8 @@
-Do join stage 2b from plans/bondly.md and nothing else. Your worktree already holds uncommitted `native/build.blood` and `native/build_tests.blood` from stage 2: keep them, do not rewrite them.
+Do join stage 2b from plans/bond.md and nothing else. Your worktree already holds uncommitted `native/build.blood` and `native/build_tests.blood` from stage 2: keep them, do not rewrite them.
 
 Purpose: stage 2 is blocked because `native/shim.c` decode runs are stubs and the dev-mode C link drops `bond_bc7`.
 
-1. Read `native/shim.c`, `native/shim.blood`, `native/package.blood`, `scripts/cc`, `.agents/skills/blood-tui/references/traps.md`, and the "Contract" part of `plans/bondly.md`. Do not read `/home/kevin/coding/fondly/.local`. Never read or name the user's photos.
+1. Read `native/shim.c`, `native/shim.blood`, `native/package.blood`, `scripts/cc`, `.agents/skills/blood-tui/references/traps.md`, and the "Contract" part of `plans/bond.md`. Do not read `/home/kevin/coding/fondly/.local`. Never read or name the user's photos.
 2. Work only under your current folder. Edit only `native/shim.c`, `native/package.blood`, and the new `native/shim_tests.blood`. Do not edit `native/third_party/bc7enc16/bc7enc16.h` and do not touch `native/build.blood`, `native/shim.blood` or anything in `core/` or `app/`.
 
 Link fix: add `-O2` to `native/package.blood`'s `c_flags` beside `-DBOND_X11=1`, because `bc7enc16_compress_block_params_init` is a C99 `inline` with no external definition and only the optimiser inlines it. Run `blood pkg lock` after changing `package.blood` (see the traps file). If `-O2` on the whole package breaks something, stop and report instead of editing vendored code.

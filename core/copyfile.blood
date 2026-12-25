@@ -1,4 +1,4 @@
-/// The on-disk copy format: a 64-byte header then BC7 levels, smallest first. New in Bondly.
+/// The on-disk copy format: a 64-byte header then BC7 levels, smallest first. New in Bond.
 namespace bondcore
 
 /// A copy file's fixed header. Every number is little-endian; 20 zero bytes pad it to 64.

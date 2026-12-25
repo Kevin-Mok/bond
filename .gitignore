@@ -1,7 +1,7 @@
 .ref
 .worktrees
 .blood/
-/bondly
+/bond
 *.log
 /pkg/
 /pkg.new/

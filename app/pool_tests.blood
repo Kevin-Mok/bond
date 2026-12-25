@@ -1,7 +1,7 @@
-/// The pool's rules from `plans/bondly.md`: the holds per class, the least recently wanted copy
+/// The pool's rules from `plans/bond.md`: the holds per class, the least recently wanted copy
 /// leaving first, one upload per frame even with no budget, and a failed read tried once.
 /// Every test passes a fake `upload` and `release`, so no window or disk is touched.
-namespace bondly
+namespace bond
 
 /// A one-copy request for entry 0.
 priv fn one(c: bondcore.Class) -> Vec<bondcore.Need> {

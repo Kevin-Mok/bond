@@ -38,7 +38,7 @@ priv fn pa_pick(mode: PickMode, filter: Option<u64>, move filters: Vec<Filter>) 
     Pick {
         mode: mode,
         multiple: false,
-        out: "/tmp/bondly-pick/answer",
+        out: "/tmp/bond-pick/answer",
         name: "",
         title: "",
         accept: "",

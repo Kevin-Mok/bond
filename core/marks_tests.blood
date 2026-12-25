@@ -363,7 +363,7 @@ test "ask_delete_asks_nothing_for_the_picker" {
         let root: str = std.r#test.TempDir.path(d)
         marks_file(root.clone(), "a.jpg")?
         let s: State = marks_fresh(root.clone())
-        s.pick = .Some(Pick { mode: PickMode.Open, out: "/tmp/bondly-marks/answer" })
+        s.pick = .Some(Pick { mode: PickMode.Open, out: "/tmp/bond-marks/answer" })
         ask_delete(mut s)
         assert s.confirm_delete.is_none()
     }
@@ -608,7 +608,7 @@ test "rescan_lists_only_what_the_picker_shows" {
         globs.push("*.jpg")
         let filters: Vec<Filter> = Vec.new()
         filters.push(Filter { label: "Photos", globs: globs })
-        s.pick = .Some(Pick { mode: PickMode.Open, out: "/tmp/bondly-marks/answer", filters: filters, filter: .Some(0u64) })
+        s.pick = .Some(Pick { mode: PickMode.Open, out: "/tmp/bond-marks/answer", filters: filters, filter: .Some(0u64) })
         rescan(mut s)
         assert marks_names(s.entries) == ["a.jpg"]
     }
@@ -655,7 +655,7 @@ test "trash_result_of_a_file_no_longer_listed_leaves_the_listing_alone" {
         marks_file(root.clone(), "b.jpg")?
         let s: State = marks_fresh(root.clone())
         toggle_mark(mut s, 0)
-        trash_result(mut s, ["/tmp/bondly-marks/none.jpg"], "")
+        trash_result(mut s, ["/tmp/bond-marks/none.jpg"], "")
         assert marks_names(s.entries) == ["a.jpg", "b.jpg"]
         assert marks_marked(s) == ["a.jpg"]
         assert s.selected == 0

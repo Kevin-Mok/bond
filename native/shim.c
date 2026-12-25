@@ -73,7 +73,7 @@ int heif_image_get_height(const struct heif_image *img, int channel);
 const uint8_t *heif_image_get_plane_readonly(const struct heif_image *img,
                                              int channel, int *out_stride);
 void heif_image_release(const struct heif_image *img);
-/* Bondly's own limits for bond_bc7: one BC7 page edge and the widest picture it holds. */
+/* Bond's own limits for bond_bc7: one BC7 page edge and the widest picture it holds. */
 #define BOND_BC7_MAX_EDGE 2048u
 #define BOND_BC7_BLOCK_BYTES 16u
 
@@ -86,7 +86,7 @@ static void bond_bc7_init(void) {
     if (atomic_load_explicit(&bond_bc7_ready, memory_order_acquire)) return;
     bc7enc16_compress_block_params_init(&bond_bc7_params);
     /* BC7's fastest useful setting: mode 6 alone keeps one partition per block, and linear
-     * weights skip the YCbCr pass. Bondly spends the saved time on more pictures per second. */
+     * weights skip the YCbCr pass. Bond spends the saved time on more pictures per second. */
     bond_bc7_params.m_max_partitions_mode1 = 0;
     bond_bc7_params.m_try_least_squares = BC7ENC16_FALSE;
     bond_bc7_params.m_uber_level = 0;

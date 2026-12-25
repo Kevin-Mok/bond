@@ -5,7 +5,7 @@
 /// recently wanted copy that the screen no longer needs leaves first; if every copy on that page
 /// is needed, the upload waits for another frame. An unreadable copy is tried once and then stays
 /// failed until its key changes, which is a new slot.
-namespace bondly
+namespace bond
 
 /// The S page's 8,192 layers.
 const HOLD_S: u64 = 8192u64

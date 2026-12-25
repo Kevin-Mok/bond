@@ -1,4 +1,4 @@
-/// Keeping sharp copies under the cap. New in Bondly. Card `sharp-cap`.
+/// Keeping sharp copies under the cap. New in Bond. Card `sharp-cap`.
 namespace bondcore
 
 pub struct SharpFile {

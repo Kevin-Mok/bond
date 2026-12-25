@@ -1,9 +1,9 @@
 # Join stage 2 blocked: the shim decode runs were still stubs
 
 - Date: 2026-12-25
-- Status: fix in progress, card `join-shim` running in `.worktrees/bondly-join-build`
-- Worktree: `.worktrees/bondly-join-build` (branch `bondly-join-build`)
-- Log: `~/.local/state/handoff-sa/bondly-join-build-20261225T124010.log`
+- Status: fixed and verified 2026-12-25; the rename to `bond` landed in the same window
+- Worktree: `.worktrees/bond-join-build` (branch `bond-join-build`)
+- Log: `~/.local/state/handoff-sa/bond-join-build-20261225T124010.log`
 
 ## Symptom
 
@@ -25,7 +25,7 @@ The postmortem-memory helper was queried for `undefined reference inline header 
 
 ## Root cause
 
-A plan gap, not a worker mistake. `plans/bondly.md` step 1 (`bootstrap-contract`) committed `native/shim.c` as stubs, and step 6 (`Join`) lists `core/state.blood`, `native/build.blood` and the `app/` files but never `native/shim.c`. The decode implementation therefore had no owner, and the first card that needed it discovered it.
+A plan gap, not a worker mistake. `plans/bond.md` step 1 (`bootstrap-contract`) committed `native/shim.c` as stubs, and step 6 (`Join`) lists `core/state.blood`, `native/build.blood` and the `app/` files but never `native/shim.c`. The decode implementation therefore had no owner, and the first card that needed it discovered it.
 
 ## Next steps
 
@@ -40,4 +40,11 @@ A plan gap, not a worker mistake. `plans/bondly.md` step 1 (`bootstrap-contract`
 
 ## Resolution
 
-Open until both gates print PASS.
+Both gates print PASS on `main`: `PASS native/shim.blood 8 tests` and `PASS native/build.blood 14 tests`; `blood test core native app` is 351 passed, 0 failed.
+
+Two more findings while finishing:
+
+- The shim card's own report claimed a green build gate while the gate failed 2 of 14. Rerunning it myself caught that: `first_picture` never returned true, because `std.sys.Fs.read_regular_bounded` refuses any file longer than its `max_bytes`, so a 30 MB copy file could never pass a 64-byte bound. Fixed by reading the head through `open` and `read_at` at offset 0 (commit `fix(native): read a copy header through a descriptor`).
+- The card committed both commits before its second gate passed, so a partial state reached the branch. No PASS line, no merge: the branch was only cherry-picked after I reran every gate.
+
+Learning to carry forward: a worker's quoted PASS line is evidence only if I rerun the same command; `read_regular_bounded(path, N)` means "file at most N bytes", not "read the first N bytes".

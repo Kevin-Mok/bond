@@ -5,7 +5,7 @@
 /// functions its drawing reads. Text editing and the initial focus belong to the app (the bar
 /// takes `State` by value and no `ui.Cmds`), so the tests read the name through `name_text` and
 /// take focus with `ui.Input.Focus`.
-namespace bondly
+namespace bond
 
 /// A filter with one glob.
 priv fn pb_filter(label: str, glob: str) -> bondcore.Filter {

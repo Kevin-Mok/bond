@@ -23,7 +23,7 @@ mkdir -p "$out"
 export PATH="$HOME/.blood/bin:$PATH" BLOOD_CC="${BLOOD_CC:-$PWD/scripts/cc}"
 
 # 1. The spike app.
-blood build bondly.spike_glide.main -o "$out/spike-glide"
+blood build bond.spike_glide.main -o "$out/spike-glide"
 
 # 2. One live run on :1, falling back to a dedicated Xvfb only when :1 cannot open a window.
 display=:1
@@ -46,14 +46,14 @@ pid=$!
 # The app paints its live window for six seconds; wait for it, raise it, and capture that window.
 found=""
 for _ in $(seq 1 120); do
-    if DISPLAY=$display xdotool search --name "bondly glide spike" >/dev/null 2>&1; then
+    if DISPLAY=$display xdotool search --name "bond glide spike" >/dev/null 2>&1; then
         found=1
         break
     fi
     sleep 0.2
 done
 if [ -n "$found" ]; then
-    wid=$(DISPLAY=$display xdotool search --name "bondly glide spike" | head -1)
+    wid=$(DISPLAY=$display xdotool search --name "bond glide spike" | head -1)
     # A Vulkan swapchain's pixels are not in the window's X pixmap, so capture the composited screen
     # after raising the window and crop to its geometry.
     DISPLAY=$display xdotool windowraise "$wid" >/dev/null 2>&1 || true

@@ -3,7 +3,7 @@
 /// A header that sorts, over one row per entry. The app owns the window: `State.visible` is the
 /// rows to draw, as the grid's span is for tiles, so a folder of 5,000 draws only what fits and
 /// `State.cols` stays at one so `Action.Row` moves exactly one entry. Previews come from `Pool`.
-namespace bondly
+namespace bond
 
 /// Height of the fixed column header, in points.
 pub const HEADER_H: f32 = 28.0

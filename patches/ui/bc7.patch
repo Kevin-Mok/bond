@@ -9,7 +9,7 @@
 -#define MAX_IMAGES      256u
 +#define MAX_IMAGE_INSTS 4096u
 +// Image ids are 1..MAX_IMAGES; 0 names none. Pages of BC7 copies hold many layers each, so
-+// thousands of pictures share a few textures (Bondly draws up to 8,192 small tiles).
++// thousands of pictures share a few textures (Bond draws up to 8,192 small tiles).
 +#define MAX_IMAGES      4096u
 +
 +// BC7 copy pages: one square mipmapped texture array per page edge, so every layer of a page

@@ -12,7 +12,7 @@ trap 'kill "$pid" 2>/dev/null || true' EXIT
 # The window is up when xdotool finds it by title; without a window manager it sits at 0,0.
 wid=""
 for _ in $(seq 1 150); do
-    wid=$(xdotool search --name "bondly host check" 2>/dev/null | head -1)
+    wid=$(xdotool search --name "bond host check" 2>/dev/null | head -1)
     [ -n "$wid" ] && break
     kill -0 "$pid" 2>/dev/null || break
     sleep 0.1

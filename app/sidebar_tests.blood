@@ -1,6 +1,6 @@
 /// The status bar's numbers, ported from Fondly's `ui/statusbar.rs` tests under the same names.
 /// The sidebar itself carries no Rust tests; the card's rules for it are the layout above.
-namespace bondly
+namespace bond
 
 /// A file entry called `f<index>.jpg` in `dir`, `size` bytes long.
 priv fn sb_file(dir: str, index: u64, size: u64) -> bondcore.Entry {

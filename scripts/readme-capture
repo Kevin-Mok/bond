@@ -25,7 +25,7 @@ cd "$(dirname "$0")/.."
 export PATH="$HOME/.blood/bin:$PATH" BLOOD_CC="${BLOOD_CC:-$PWD/scripts/cc}"
 work=build/readme-capture
 mkdir -p "$work" "$(dirname "$out")"
-blood build bondly.spike_bc7.main -o "$work/spike-bc7" >/dev/null
+blood build bond.spike_bc7.main -o "$work/spike-bc7" >/dev/null
 app='' xvfb=''
 cleanup() {
   [ -n "$app" ] && kill "$app" 2>/dev/null || true
@@ -46,7 +46,7 @@ DISPLAY=$display "$work/spike-bc7" >"$work/app.log" 2>&1 &
 app=$!
 wid=''
 for _ in $(seq 1 150); do
-  wid=$(DISPLAY=$display xdotool search --name "bondly bc7 spike" 2>/dev/null | head -1 || true)
+  wid=$(DISPLAY=$display xdotool search --name "bond bc7 spike" 2>/dev/null | head -1 || true)
   [ -n "$wid" ] && break
   sleep 0.1
 done

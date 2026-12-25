@@ -8,9 +8,9 @@ Every photo you keep is a piece of your life parked on a disk you will open twic
 
 The name is the relation. Blood is the language; the bond is what you have with the files.
 
-> **Status: the viewer is being joined.** 2026-12-25: all 22 worker cards are merged and every one passes its `scripts/check` (last full run 329 tests); the three spikes are decided — `bc7-spike` go, `glide-spike` fallback (tiles snap, fades and scaling stay), `video-spike` pass (mpv inside bond's window for 30 s, no blank sample); host patches pass. Join stage 1 is in: `core/state.blood` dispatches every action (`PASS core/state.blood 10 tests`). Stage 2 `native/build.blood` blocked on the decode runs still returning `BOND_STUB` in `native/shim.c`, a gap the plan never assigned; the join owns that file now and is filling it ([postmortem](docs/postmortem/2026-12-25-join-build-shim-stub.md)). `app/main.blood` is still a 4-line stub, so there is no viewer window yet. Design and cards: [plans/bondly.md](plans/bondly.md).
+> **Status: the viewer is being joined.** 2026-12-25: all 22 worker cards are merged and every one passes its `scripts/check` (last full run 329 tests); the three spikes are decided — `bc7-spike` go, `glide-spike` fallback (tiles snap, fades and scaling stay), `video-spike` pass (mpv inside bond's window for 30 s, no blank sample); host patches pass. Join stage 1 is in: `core/state.blood` dispatches every action (`PASS core/state.blood 10 tests`). Stage 2 is in: `native/shim.c` decodes JPEG and HEIF and halves, and `native/build.blood` writes both copy files (`PASS native/shim.blood 8 tests`, `PASS native/build.blood 14 tests`); the decode gap the plan never assigned is recorded in [the postmortem](docs/postmortem/2026-12-25-join-build-shim-stub.md). `app/main.blood` is still a 4-line stub, so there is no viewer window yet. Design and cards: [plans/bond.md](plans/bond.md).
 >
-> `bond` is the working name. Code identifiers, this directory, the plan file and the GitHub repository keep `bondly` until the rename card runs.
+> The rename is done: repository, directory, packages and the `bond` namespace all use the name; no `bondly` remains.
 
 ## Tech Stack And Why Chosen
 
@@ -21,7 +21,7 @@ The name is the relation. Blood is the language; the bond is what you have with 
 | Blood `ui` package | Vendored by `scripts/vendor`; `patches/ui/` holds one patch per host change | Retained window toolkit over wgpu/Vulkan, with no second runtime to install. Pre-alpha, so the pin and the patches stay small and separate. |
 | BC7 copies on disk | `native/shim.c` encodes with vendored [bc7enc16](native/third_party/bc7enc16) (MIT or public domain); BC7 page layers live in `patches/ui/bc7.patch` | The GPU reads BC7 directly. One upload serves every zoom step, at a quarter of the memory of plain pixels. |
 | C image runs | `native/package.blood` and `scripts/cc` link `libturbojpeg`, `libheif`, `libmpv` and `X11` | libturbojpeg and libheif beat a video decoder on pictures; mpv owns video playback; X11 owns the child window. |
-| Test-first worker cards | `scripts/card`, `scripts/check`, `scripts/merge-card`, [prompts/bondly-card.md](prompts/bondly-card.md) | Each card ports named Rust tests, sees them fail, then writes the least code that passes. Merging reruns the done-check and the full suite. |
+| Test-first worker cards | `scripts/card`, `scripts/check`, `scripts/merge-card`, [prompts/bond-card.md](prompts/bond-card.md) | Each card ports named Rust tests, sees them fail, then writes the least code that passes. Merging reruns the done-check and the full suite. |
 
 ## The BC7 Spike, In Numbers
 
@@ -39,7 +39,7 @@ The same BC7 copy drawn at a larger tile size — the GPU picks a coarser mip, s
 
 ![The same BC7 copy drawn at a larger tile size, sharp stripes and clean gaps](assets/spike-bc7-larger.png)
 
-Also proven and recorded in [checks.md](.harness/bondly/checks.md): an mpv child window plays inside bond's window for 30 s with no blank sample, 4 keys reaching the app, the controls bar hiding 2 s into full screen, and GPU 6.3 → 6.8 → 6.3 GiB; right and middle buttons reach the app; `Xft.dpi` 135 reads as 1.40625; an XDND target accepts bond's drag out.
+Also proven and recorded in [checks.md](.harness/bond/checks.md): an mpv child window plays inside bond's window for 30 s with no blank sample, 4 keys reaching the app, the controls bar hiding 2 s into full screen, and GPU 6.3 → 6.8 → 6.3 GiB; right and middle buttons reach the app; `Xft.dpi` 135 reads as 1.40625; an XDND target accepts bond's drag out.
 
 The screenshots come from `scripts/readme-capture`, which opens the spike window on a private Xvfb with software Vulkan, so no desktop window or private data can appear in the shot.
 
@@ -55,10 +55,11 @@ Each capability below is a merged card with its ported Rust tests, not a mock-up
 
 ## What Exists Today
 
-- `workspace.blood` with the `bondcore`, `bondnative` and `bondly` packages.
+- `workspace.blood` with the `bondcore`, `bondnative` and `bond` packages.
 - `core/types.blood`: `Kind`, `Entry`, `Sort`, `SortKey`, `Screen`, `Prefs`, `Pick`, `Naming`, `Pane`, `Geo`, `Ask`, `Action`, `State`, and the new `Key`, `KeyPress`, `Effect`, `Class`, `Need`, `Look`.
 - `core/state.blood`: `apply` sends every action to its card and owns the rules no card owns (`PASS core/state.blood 10 tests`).
-- `native/shim.c`: `bond_bc7` is real, plus the X11 child-window helpers the video spike needs; the JPEG and HEIC decode runs and `bond_halve` still return `BOND_STUB`, and join stage 2 is filling them now.
+- `native/shim.c`: JPEG and HEIF decode, box halving, BC7, plus the X11 child-window helpers the video spike needs. It declares the slices of `turbojpeg.h` and `heif.h` it calls, because this machine has their runtime libraries but not the development headers.
+- `native/build.blood`: `build_copies` writes a `.bm` chain down to 1x1 and a `.bl` holding the 1024 and 2048 levels; `first_picture` reuses a readable copy or builds one.
 - `patches/ui/{bc7,x11-id,buttons,scale,dragout}.patch`: BC7 page layers with mips, the X11 window id, right/middle buttons, `Xft.dpi` scale, XDND drag out.
 - Spikes: `app/spike_{bc7,glide,video,host}.blood` with `scripts/{spike-bc7,spike-bc7-runs,spike-glide,spike-video,check-host}`.
 - `scripts/vendor`, `cc`, `card`, `check`, `merge-card`, `fixtures`, `readme-capture`; the `blood-tui` skill.
@@ -111,13 +112,13 @@ With no arguments it runs all three host checks on their own `xvfb-run` servers 
 
 ## Worker Cards
 
-One card runs in its own worktree and branch, `.worktrees/bondly-CARD` on `bondly-CARD`:
+One card runs in its own worktree and branch, `.worktrees/bond-CARD` on `bond-CARD`:
 
 ```sh
 scripts/card CARD
 ```
 
-`--retry-note TEXT` appends a failure note to the card prompt; `--tree-only` makes the worktree and prints its path without starting a worker. The worker is one fresh `opencode run` process with `prompts/bondly-card.md`, and its log lands under `~/.local/state/handoff-sa/`. Merging reruns the scope, done-check and full suite:
+`--retry-note TEXT` appends a failure note to the card prompt; `--tree-only` makes the worktree and prints its path without starting a worker. The worker is one fresh `opencode run` process with `prompts/bond-card.md`, and its log lands under `~/.local/state/handoff-sa/`. Merging reruns the scope, done-check and full suite:
 
 ```sh
 scripts/merge-card CARD FILE.blood MIN_TESTS

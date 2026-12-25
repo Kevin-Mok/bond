@@ -5,7 +5,7 @@
 /// first, with Cancel as the default answer. The app draws the grid and then this, and owns the
 /// keyboard that types into `State.pick_name` and the first focus, because `pickbar` takes `State`
 /// by value and no `ui.Cmds`.
-namespace bondly
+namespace bond
 
 /// The height of the bar's controls, in points.
 pub const PICK_CONTROL_H: f32 = 28.0

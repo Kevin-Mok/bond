@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# fixtures: write deterministic synthetic pictures and videos for Bondly's tests and bench.
+# fixtures: write deterministic synthetic pictures and videos for Bond's tests and bench.
 #
 # Usage:
 #   scripts/fixtures [DIR] [--plain]
@@ -136,7 +136,7 @@ progress() {
     fi
 }
 
-say "$H_HEAD" "Bondly fixtures"
+say "$H_HEAD" "Bond fixtures"
 say "$H_DIR" "Directory: $abs"
 
 # 312 JPEG at long edges from 64 to 3000 px.

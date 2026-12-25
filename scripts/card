@@ -17,21 +17,21 @@ done
 root=$(cd "$(dirname "$(git -C "$(dirname "$0")" rev-parse --path-format=absolute --git-common-dir)")" && pwd)
 cd "$root"
 row="| **\`$card\`**"
-awk -v p="$row" 'index($0, p) == 1 { found = 1 } END { exit found ? 0 : 1 }' plans/bondly.md \
+awk -v p="$row" 'index($0, p) == 1 { found = 1 } END { exit found ? 0 : 1 }' plans/bond.md \
   || { echo "error: no card $card in the plan" >&2; exit 2; }
-[ -f prompts/bondly-card.md ] || { echo "error: prompts/bondly-card.md is missing" >&2; exit 2; }
+[ -f prompts/bond-card.md ] || { echo "error: prompts/bond-card.md is missing" >&2; exit 2; }
 
 state=${XDG_STATE_HOME:-$HOME/.local/state}/handoff-sa
 mkdir -p "$state"
-log="$state/bondly-$card-$(date +%Y%m%dT%H%M%S).log"
+log="$state/bond-$card-$(date +%Y%m%dT%H%M%S).log"
 printf 'log: %s\n' "$log"
 
-tree=.worktrees/bondly-$card
+tree=.worktrees/bond-$card
 if [ ! -d "$tree" ]; then
-  if git show-ref --verify --quiet "refs/heads/bondly-$card"; then
-    git worktree add -q "$tree" "bondly-$card"
+  if git show-ref --verify --quiet "refs/heads/bond-$card"; then
+    git worktree add -q "$tree" "bond-$card"
   else
-    git worktree add -q "$tree" -b "bondly-$card"
+    git worktree add -q "$tree" -b "bond-$card"
   fi
 fi
 [ -e "$tree/.ref" ] || ln -s "$root/.ref" "$tree/.ref"
@@ -39,7 +39,7 @@ fi
 if [ "$onlytree" -eq 1 ]; then echo "$root/$tree"; exit 0; fi
 
 command -v opencode >/dev/null || { echo "error: opencode is not on PATH" >&2; exit 2; }
-prompt=$(sed "s/{{CARD}}/$card/g" prompts/bondly-card.md)
+prompt=$(sed "s/{{CARD}}/$card/g" prompts/bond-card.md)
 [ -z "$note" ] || prompt="$prompt
 
 Previous attempt failed: $note"

@@ -1,4 +1,4 @@
-Do card {{CARD}} from plans/bondly.md, and nothing else.
+Do card {{CARD}} from plans/bond.md, and nothing else.
 
 1. In the plan, read: Design, Contract, the "Worker cards" rules, and card {{CARD}} with its signatures. Then read core/types.blood and your stub file. If the card names a Rust file, read it in /home/kevin/coding/fondly/src (read only). Then read .agents/skills/blood-tui/SKILL.md and its references/traps.md.
 2. Work only in your current folder, which is a Git worktree. Run `pwd` first and use only paths below it. Edit only the card's file and its sibling _tests.blood. The signatures are fixed; add the `needs` and `fails` the compiler asks for. If a signature cannot work, stop and report why.

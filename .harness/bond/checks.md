@@ -1,4 +1,4 @@
-# Checks on plans/bondly.md (2026-12-24)
+# Checks on plans/bond.md (2026-12-24)
 
 Checked by the plan's author against source. **No independent reviewer ran.** On 2026-12-25 the orchestrator reran each spike gate itself and read the screenshots.
 
@@ -18,7 +18,7 @@ Checked by the plan's author against source. **No independent reviewer ran.** On
 | Tiles can glide between columns with `View.shared` | incorrect, fallback taken | `View.shared` hands a rect over only when a node id changes; a same-node reflow need `Style.animate`, and sizes never animate in 0.0.22 |
 | A FLIP glide keeps motion continuous at the biggest reflow | incorrect, fallback taken | 0.85 s spring: 85 px/frame against a 61 px limit; about 2 s per reflow would be needed |
 | The snap fallback stays inside 33 ms | correct | 480 frames, p99 2.1-3.7 ms, max ≤ 6.3 ms, `scripts/spike-glide --snap`, 2026-12-25 |
-| An mpv window can sit inside a Blood window without flicker | correct | 4 runs of 30 s: 27-28 samples each, no blank frame, keys reached Bondly, the 44 pt bar hid 2 s into full screen, GPU 6.3/6.9/6.3 GiB, `dropped=0` |
+| An mpv window can sit inside a Blood window without flicker | correct | 4 runs of 30 s: 27-28 samples each, no blank frame, keys reached Bond, the 44 pt bar hid 2 s into full screen, GPU 6.3/6.9/6.3 GiB, `dropped=0` |
 | The video bar, keys and GPU budget hold for 30 s | correct | `scripts/spike-video` exit 0, `seconds=30 shots=27 blank=0 keys=4 bars=ok`; bvid's quit bug did not reproduce |
 | Right and middle mouse buttons reach Blood | correct | `scripts/check-host buttons` under `xvfb-run`: XTest buttons 2 and 3 down/up are logged with no stray left press |
 | The desktop scale follows `Xft.dpi` | correct | `Xft.dpi: 135` gives `scale_100k=140625` (1.40625); unset gives 1.0 |

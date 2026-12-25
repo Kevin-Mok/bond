@@ -30,7 +30,9 @@ pub fn jpeg_info(src: [u8]) -> Option<(u32, u32)> needs { BondSys } {
     .Some((w, h))
 }
 
-/// Decode into the caller's RGBA buffer, one eighth of the width per `eighths` step.
+/// Decode into the caller's RGBA buffer at a scale denominator: `eighths` 1 is full size, then
+/// 2, 4 or 8 give half, quarter and eighth, the sizes TurboJPEG's scaled decode accepts, and
+/// the decoded width and height round up. Any other value fails.
 pub fn jpeg_rgba(src: [u8], eighths: u32, mut out: [u8]) -> bool needs { BondSys } {
     BondSys.jpeg_rgba(src, eighths, mut out) == 0
 }

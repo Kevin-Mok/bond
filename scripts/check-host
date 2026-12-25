@@ -18,7 +18,7 @@ fail() { echo "FAIL host $1: $2"; exit 1; }
 # The five UI patches have to apply to a fresh copy of the packages before anything can be checked.
 scripts/vendor || fail all "scripts/vendor"
 blood check core native app || fail all "blood check"
-blood build bondly.spike_host.main -o "$out/spike-host" || fail all "blood build"
+blood build bond.spike_host.main -o "$out/spike-host" || fail all "blood build"
 # shellcheck disable=SC2046 # the pkg-config lists are meant to split into words
 "$BLOOD_CC" -O1 -Wall -Wextra -Werror $(pkg-config --cflags xcb) scripts/host/drag_target.c \
     -o "$out/drag-target" $(pkg-config --libs xcb) || fail drag "the XDND target did not build"

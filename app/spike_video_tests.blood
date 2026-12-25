@@ -1,74 +1,74 @@
 /// The video spike's pure rules: the bar's 2 s rule, the video's height, and the lines the script
 /// gates on. The player and X11 parts need a window and a GPU, so they are checked by
 /// `scripts/spike-video` instead.
-namespace bondly.spike_video_tests
+namespace bond.spike_video_tests
 
 test "the controls bar stays while the window is not full screen, whenever the timer says" {
-    assert bondly.spike_video.bar_shown(false, 0u64, 0u64)
-    assert bondly.spike_video.bar_shown(false, 10_000u64, 3_000u64)
-    assert bondly.spike_video.bar_shown(false, 99_999u64, 0u64)
+    assert bond.spike_video.bar_shown(false, 0u64, 0u64)
+    assert bond.spike_video.bar_shown(false, 10_000u64, 3_000u64)
+    assert bond.spike_video.bar_shown(false, 99_999u64, 0u64)
 }
 
 test "the controls bar hides two seconds after full screen starts" {
-    assert bondly.spike_video.bar_shown(true, 10_000u64, 12_000u64)
-    assert bondly.spike_video.bar_shown(true, 11_999u64, 12_000u64)
-    assert !bondly.spike_video.bar_shown(true, 12_000u64, 12_000u64)
-    assert !bondly.spike_video.bar_shown(true, 13_000u64, 12_000u64)
+    assert bond.spike_video.bar_shown(true, 10_000u64, 12_000u64)
+    assert bond.spike_video.bar_shown(true, 11_999u64, 12_000u64)
+    assert !bond.spike_video.bar_shown(true, 12_000u64, 12_000u64)
+    assert !bond.spike_video.bar_shown(true, 13_000u64, 12_000u64)
 }
 
 test "a full screen with no hide time keeps the bar" {
-    assert bondly.spike_video.bar_shown(true, 10_000u64, 0u64)
+    assert bond.spike_video.bar_shown(true, 10_000u64, 0u64)
 }
 
 test "the video's height leaves room for the bar while it is shown" {
-    assert bondly.spike_video.video_h(720u32, true) == 676u32
-    assert bondly.spike_video.video_h(2160u32, true) == 2116u32
+    assert bond.spike_video.video_h(720u32, true) == 676u32
+    assert bond.spike_video.video_h(2160u32, true) == 2116u32
 }
 
 test "the video's height takes the whole window once the bar is hidden" {
-    assert bondly.spike_video.video_h(720u32, false) == 720u32
-    assert bondly.spike_video.video_h(2160u32, false) == 2160u32
+    assert bond.spike_video.video_h(720u32, false) == 720u32
+    assert bond.spike_video.video_h(2160u32, false) == 2160u32
 }
 
 test "a window shorter than the bar still gives the video one pixel" {
-    assert bondly.spike_video.video_h(44u32, true) == 1u32
-    assert bondly.spike_video.video_h(10u32, true) == 1u32
+    assert bond.spike_video.video_h(44u32, true) == 1u32
+    assert bond.spike_video.video_h(10u32, true) == 1u32
 }
 
 test "a time reads as minutes and seconds with a leading zero" {
-    assert bondly.spike_video.clock(0u64) == "0:00"
-    assert bondly.spike_video.clock(3_000u64) == "0:03"
-    assert bondly.spike_video.clock(65_000u64) == "1:05"
+    assert bond.spike_video.clock(0u64) == "0:00"
+    assert bond.spike_video.clock(3_000u64) == "0:03"
+    assert bond.spike_video.clock(65_000u64) == "1:05"
 }
 
 test "a geometry line names the size, the bar and the full screen state" {
-    assert bondly.spike_video.geom_line(1_000u64, bondly.spike_video.Shape { w: 1280u32, h: 676u32, bar: true, full: false }) == "geom t=1000 w=1280 h=676 bar=1 full=0"
-    assert bondly.spike_video.geom_line(10_500u64, bondly.spike_video.Shape { w: 3840u32, h: 2160u32, bar: false, full: true }) == "geom t=10500 w=3840 h=2160 bar=0 full=1"
+    assert bond.spike_video.geom_line(1_000u64, bond.spike_video.Shape { w: 1280u32, h: 676u32, bar: true, full: false }) == "geom t=1000 w=1280 h=676 bar=1 full=0"
+    assert bond.spike_video.geom_line(10_500u64, bond.spike_video.Shape { w: 3840u32, h: 2160u32, bar: false, full: true }) == "geom t=10500 w=3840 h=2160 bar=0 full=1"
 }
 
 test "a full screen request retries after a second without a size change, then stalls" {
-    assert bondly.spike_video.full_step(0u64, 5_000u64, false, 0u64) is bondly.spike_video.FullStep.Idle
-    assert bondly.spike_video.full_step(10_000u64, 10_100u64, true, 0u64) is bondly.spike_video.FullStep.Applied
-    assert bondly.spike_video.full_step(10_000u64, 10_999u64, false, 0u64) is bondly.spike_video.FullStep.Wait
-    assert bondly.spike_video.full_step(10_000u64, 11_000u64, false, 0u64) is bondly.spike_video.FullStep.Retry
-    assert bondly.spike_video.full_step(10_000u64, 11_000u64, false, 1u64) is bondly.spike_video.FullStep.Retry
-    assert bondly.spike_video.full_step(10_000u64, 11_000u64, false, 3u64) is bondly.spike_video.FullStep.Stalled
-    assert bondly.spike_video.full_step(10_000u64, 11_500u64, true, 3u64) is bondly.spike_video.FullStep.Applied
+    assert bond.spike_video.full_step(0u64, 5_000u64, false, 0u64) is bond.spike_video.FullStep.Idle
+    assert bond.spike_video.full_step(10_000u64, 10_100u64, true, 0u64) is bond.spike_video.FullStep.Applied
+    assert bond.spike_video.full_step(10_000u64, 10_999u64, false, 0u64) is bond.spike_video.FullStep.Wait
+    assert bond.spike_video.full_step(10_000u64, 11_000u64, false, 0u64) is bond.spike_video.FullStep.Retry
+    assert bond.spike_video.full_step(10_000u64, 11_000u64, false, 1u64) is bond.spike_video.FullStep.Retry
+    assert bond.spike_video.full_step(10_000u64, 11_000u64, false, 3u64) is bond.spike_video.FullStep.Stalled
+    assert bond.spike_video.full_step(10_000u64, 11_500u64, true, 3u64) is bond.spike_video.FullStep.Applied
 }
 
 test "a second toggle inside the debounce is ignored" {
-    assert !bondly.spike_video.full_debounced(0u64, 10_000u64)
-    assert bondly.spike_video.full_debounced(10_000u64, 10_000u64)
-    assert bondly.spike_video.full_debounced(10_000u64, 12_499u64)
-    assert !bondly.spike_video.full_debounced(10_000u64, 12_500u64)
+    assert !bond.spike_video.full_debounced(0u64, 10_000u64)
+    assert bond.spike_video.full_debounced(10_000u64, 10_000u64)
+    assert bond.spike_video.full_debounced(10_000u64, 12_499u64)
+    assert !bond.spike_video.full_debounced(10_000u64, 12_500u64)
 }
 
 test "the bar hides on its own clock, whether or not the window resized" {
-    assert bondly.spike_video.full_step(10_000u64, 13_000u64, false, 3u64) is bondly.spike_video.FullStep.Stalled
-    assert !bondly.spike_video.bar_shown(true, 13_000u64, 12_000u64)
+    assert bond.spike_video.full_step(10_000u64, 13_000u64, false, 3u64) is bond.spike_video.FullStep.Stalled
+    assert !bond.spike_video.bar_shown(true, 13_000u64, 12_000u64)
 }
 
 test "a key line names the key, its time and its modifiers" {
-    assert bondly.spike_video.key_line(500u64, 102i64, 0u64) == "key t=500 a=102 mods=0"
-    assert bondly.spike_video.key_line(10_000u64, 65507i64, 4u64) == "key t=10000 a=65507 mods=4"
+    assert bond.spike_video.key_line(500u64, 102i64, 0u64) == "key t=500 a=102 mods=0"
+    assert bond.spike_video.key_line(10_000u64, 65507i64, 4u64) == "key t=10000 a=65507 mods=4"
 }

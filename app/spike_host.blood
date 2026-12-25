@@ -1,11 +1,11 @@
 /// `host-patches` check app: one window that reports what the X11 host did with right and middle
 /// buttons, the desktop scale taken from `Xft.dpi`, and a drag-out to another app. `scripts/check-host`
 /// runs each mode under `xvfb-run` and reads its lines.
-namespace bondly.spike_host
+namespace bond.spike_host
 
 const W_PT: f32 = 640.0
 const H_PT: f32 = 480.0
-const TITLE: str = "bondly host check"
+const TITLE: str = "bond host check"
 const EVENTS: u64 = 64u64
 /// The drag mode's wait before it offers the list, so a target started first can be under the pointer.
 const DRAG_WAIT_MS: u64 = 200u64

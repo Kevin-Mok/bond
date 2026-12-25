@@ -3,7 +3,7 @@
 /// was shown. The app records each frame's work and the rects of 50 sampled tags (every tenth tile),
 /// so the script can count per-frame hops while the columns stay put. One live window for the
 /// screenshot and one headless timed run for the numbers.
-namespace bondly.spike_glide
+namespace bond.spike_glide
 
 const DIR: str = "build/spike-glide"
 const W_PT: f32 = 1920.0
@@ -187,7 +187,7 @@ fn frame_at(mut sc: ui.Scene<Msg>, mut sh: ui.Window, mut s: Spike, f: u64, text
 
 /// Walks the window through the same 8 s for a screenshot, then closes it.
 fn show(hold_ms: u64, snap: bool) -> u8 needs { ui.WindowHost, std.sys.Stdio, std.sys.Clock } {
-    let sh = ui.Window.open(W_PT, H_PT, "bondly glide spike", .Dark, .Standard {})
+    let sh = ui.Window.open(W_PT, H_PT, "bond glide spike", .Dark, .Standard {})
     defer sh.close()
     if !sh.is_open() { say("spike: the window did not open\n"); return 2u8 }
     let sc = ui.Scene.open<Msg>(4096u64, W_PT, H_PT)
@@ -228,7 +228,7 @@ fn show(hold_ms: u64, snap: bool) -> u8 needs { ui.WindowHost, std.sys.Stdio, st
 /// Times all `FRAMES` frames on a headless target, where a frame ends when the GPU is done, and
 /// writes both files the script reads.
 fn timed(snap: bool) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
-    let sh = ui.Window.open(W_PT, H_PT, "bondly glide timed", .Dark, .Headless { scale: .Scale1x })
+    let sh = ui.Window.open(W_PT, H_PT, "bond glide timed", .Dark, .Headless { scale: .Scale1x })
     defer sh.close()
     if !sh.is_open() { say("spike: the headless target did not open\n"); return 2u8 }
     let sc = ui.Scene.open<Msg>(4096u64, W_PT, H_PT)

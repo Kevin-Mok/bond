@@ -3,7 +3,7 @@
 /// they carry over. Fondly checked the naming dialog through a live `Runtime` and clicks, and
 /// file creation itself belongs to `core/naming.blood`; this card draws a `ui.View` the app owns,
 /// so those rules are checked on the pure functions the drawing uses.
-namespace bondly
+namespace bond
 
 /// An image called `name` in `/photos`, `size` bytes long.
 priv fn dg_file(index: u64, name: str) -> bondcore.Entry {
@@ -135,7 +135,7 @@ test "menu_rows_open_and_trash_their_target" {
 
     // A picker never deletes: its menu is Open alone, even on a photo.
     let picking: bondcore.State = dg_menu_state(1u64, 300.0, 200.0)
-    picking.pick = .Some(bondcore.Pick { mode: .Open, out: "/tmp/bondly-pick" })
+    picking.pick = .Some(bondcore.Pick { mode: .Open, out: "/tmp/bond-pick" })
     assert menu_rows(picking) == 1u64
 }
 

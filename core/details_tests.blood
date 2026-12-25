@@ -20,7 +20,7 @@ priv fn details_columns() -> Vec<Column> {
 priv fn details_state(move entries: Vec<Entry>, move columns: Vec<Column>, layout: Layout) -> State {
     let len: u64 = entries.len()
     State {
-        dir: "/tmp/bondly-details",
+        dir: "/tmp/bond-details",
         cell: 200.0,
         visible: (0u64, len),
         win: (0.0, 0.0),
