@@ -1,0 +1,679 @@
+namespace bondcore
+
+/// Writes a file of `bytes` zero bytes under `root`.
+priv fn nav_file(root: str, name: str, bytes: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_atomic(std.path.join(root, name), Vec.filled(bytes, 0u8))?
+}
+
+/// Makes a folder under `root` and answers its path.
+priv fn nav_dir(root: str, name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path: str = std.path.join(root, name)
+    std.sys.Fs.make_dir_all(path.clone())?
+    path
+}
+
+/// Sets a file's modification time, in seconds since the epoch.
+priv fn nav_set_mtime(path: str, secs: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.set_times(path, std.sys.FileTime.Omit, std.sys.FileTime.At {
+        value: std.time.Timestamp { ns: secs.to_i64() * 1_000_000_000 },
+    })?
+}
+
+/// A state for `folder`, with the folder itself as the first history entry.
+priv fn nav_fresh(folder: str) -> State {
+    let history: Vec<str> = Vec.new()
+    history.push(folder.clone())
+    State {
+        dir: folder.clone(),
+        history: history,
+        cell: 200.0,
+        visible: (0, 0),
+        win: (0.0, 0.0),
+        view: PhotoView { zoom: 1.0, pan: (0.0, 0.0), quarter_turns: 0 },
+    }
+}
+
+/// The names in entry order, so one assert reads the whole listing.
+priv fn nav_names(entries: [Entry]) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for i in 0..entries.len() {
+        out.push(entries[i].name.clone())
+    }
+    out
+}
+
+/// The path of the entry called `name`.
+priv fn nav_path_named(entries: [Entry], name: str) -> str fails { std.NotFound } {
+    for i in 0..entries.len() {
+        if entries[i].name == name {
+            return entries[i].path.clone()
+        }
+    }
+    fail std.NotFound {}
+}
+
+test "go_lists_folder_and_selects_the_first_item" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("go")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        nav_file(root.clone(), "a.jpg", 3)?
+        nav_file(root.clone(), "b.jpg", 3)?
+        nav_file(root.clone(), "c.jpg", 3)?
+        let s: State = nav_fresh(root.clone())
+        s.sort = Sort.NameAsc
+        go(mut s, root.clone())
+        assert nav_names(s.entries) == ["a.jpg", "b.jpg", "c.jpg"]
+        assert s.selected == 0
+        assert s.error.is_none()
+        assert s.dir == root
+    }
+}
+
+test "go_failure_keeps_the_folder_and_sets_an_error" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("go-bad")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        nav_file(root.clone(), "a.jpg", 3)?
+        let s: State = nav_fresh(root.clone())
+        s.sort = Sort.NameAsc
+        go(mut s, root.clone())
+        let before: Vec<str> = nav_names(s.entries)
+        let missing: str = std.path.join(root.clone(), "missing")
+        go(mut s, missing.clone())
+        assert s.dir == root
+        assert nav_names(s.entries) == before
+        assert s.error.is_some()
+        let error: str = s.error ?? ""
+        assert error.contains("missing")
+    }
+}
+
+test "parent_goes_up_and_clamps_the_selection" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("parent")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let inner: str = nav_dir(root.clone(), "inner")?
+        for name in ["a.jpg", "b.jpg", "c.jpg"] {
+            nav_file(root.clone(), name, 3)?
+            nav_file(inner.clone(), name, 3)?
+        }
+        let s: State = nav_fresh(root.clone())
+        s.sort = Sort.NameAsc
+        go(mut s, inner.clone())
+        s.selected = 2
+        go_up(mut s)
+        assert s.dir == root
+        assert s.selected < std.num.max<u64>(s.entries.len(), 1)
+    }
+}
+
+test "move_and_row_clamp_and_never_wrap" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("move")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        for name in ["a.jpg", "b.jpg", "c.jpg", "d.jpg", "e.jpg"] {
+            nav_file(root.clone(), name, 3)?
+        }
+        let s: State = nav_fresh(root.clone())
+        s.sort = Sort.NameAsc
+        go(mut s, root.clone())
+        move_by(mut s, -1)
+        assert s.selected == 0
+        move_by(mut s, 1)
+        assert s.selected == 1
+        move_by(mut s, 100)
+        assert s.selected == 4
+        move_by(mut s, -100)
+        assert s.selected == 0
+        s.cols = 2
+        move_by(mut s, -2)
+        assert s.selected == 0
+        move_by(mut s, 2)
+        assert s.selected == 2
+        move_by(mut s, 2)
+        assert s.selected == 4
+    }
+}
+
+test "first_last_and_select_clamp" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("first-last")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        for name in ["a.jpg", "b.jpg", "c.jpg"] {
+            nav_file(root.clone(), name, 3)?
+        }
+        let s: State = nav_fresh(root.clone())
+        s.sort = Sort.NameAsc
+        go(mut s, root.clone())
+        select(mut s, 2)
+        assert s.selected == 2
+        select(mut s, 0)
+        assert s.selected == 0
+        select(mut s, 99)
+        assert s.selected == 2
+        select(mut s, 0)
+        assert s.selected == 0
+    }
+}
+
+test "open_enters_the_viewer_for_images_and_opens_videos_externally" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("open")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        nav_file(root.clone(), "a.jpg", 3)?
+        nav_file(root.clone(), "b.mp4", 3)?
+        let s: State = nav_fresh(root.clone())
+        s.sort = Sort.NameAsc
+        go(mut s, root.clone())
+        let effects: Vec<Effect> = open_selected(mut s)
+        assert s.screen is Screen.Viewer
+        assert s.view.zoom == 1.0
+        assert effects.is_empty()
+        // Leaving the viewer is the viewing card's job.
+        s.screen = Screen.Grid
+        move_by(mut s, 1)
+        assert s.entries[s.selected].kind is Kind.Video
+        let effects2: Vec<Effect> = open_selected(mut s)
+        assert s.screen is Screen.Grid
+        assert effects2.len() == 1
+        match effects2.get_cloned(0) {
+            .Some(Effect.OpenFile { path }) => {
+                assert path.ends_with("b.mp4")
+            },
+            _ => assert false,
+        }
+    }
+}
+
+test "list_folder_open_enters_the_folder" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("open-folder")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let album: str = nav_dir(root.clone(), "album")?
+        nav_file(album.clone(), "a.jpg", 3)?
+        let s: State = nav_fresh(root.clone())
+        s.sort = Sort.NameAsc
+        go(mut s, root.clone())
+        assert nav_names(s.entries) == ["album"]
+        assert s.entries[0].kind is Kind.Folder
+        select(mut s, 0)
+        let effects: Vec<Effect> = open_selected(mut s)
+        assert s.dir == album
+        assert s.screen is Screen.Grid
+        assert nav_names(s.entries) == ["a.jpg"]
+        assert effects.is_empty()
+    }
+}
+
+test "list_folder_toggle_hides_folders_and_keeps_the_selection" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("toggle-off")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let album: str = nav_dir(root.clone(), "album")?
+        nav_file(root.clone(), "a.jpg", 3)?
+        nav_file(root.clone(), "b.jpg", 3)?
+        let s: State = nav_fresh(root.clone())
+        s.sort = Sort.NameAsc
+        go(mut s, root.clone())
+        assert nav_names(s.entries) == ["album", "a.jpg", "b.jpg"]
+        assert s.show_folders
+        select(mut s, 2)
+        let b: str = nav_path_named(s.entries, "b.jpg")?
+        toggle_folders(mut s)
+        assert !s.show_folders
+        assert nav_names(s.entries) == ["a.jpg", "b.jpg"]
+        assert s.entries[s.selected].path == b
+        assert s.subdirs == [album]
+    }
+}
+
+test "list_folder_toggle_back_restores_them" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("toggle-on")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        nav_dir(root.clone(), "album")?
+        nav_file(root.clone(), "a.jpg", 3)?
+        nav_file(root.clone(), "b.jpg", 3)?
+        let s: State = nav_fresh(root.clone())
+        s.sort = Sort.NameAsc
+        go(mut s, root.clone())
+        select(mut s, 1)
+        let a: str = nav_path_named(s.entries, "a.jpg")?
+        toggle_folders(mut s)
+        toggle_folders(mut s)
+        assert s.show_folders
+        assert nav_names(s.entries) == ["album", "a.jpg", "b.jpg"]
+        assert s.entries[s.selected].path == a
+        assert s.entries[0].kind is Kind.Folder
+    }
+}
+
+test "list_folder_viewer_never_lands_on_a_folder" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("viewer-folder")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let album: str = nav_dir(root.clone(), "album")?
+        nav_file(album.clone(), "inside.jpg", 3)?
+        nav_file(root.clone(), "a.jpg", 3)?
+        nav_file(root.clone(), "b.jpg", 3)?
+        let s: State = nav_fresh(root.clone())
+        s.sort = Sort.NameAsc
+        go(mut s, root.clone())
+        assert nav_names(s.entries) == ["album", "a.jpg", "b.jpg"]
+        select(mut s, 1)
+        let effects: Vec<Effect> = open_selected(mut s)
+        assert s.screen is Screen.Viewer
+        move_by(mut s, -1)
+        assert s.selected == 1
+        move_by(mut s, -100)
+        assert s.selected == 1
+        select(mut s, 0)
+        assert s.selected == 1
+        assert s.entries[s.selected].kind is Kind.Image
+        assert effects.len() == 0
+    }
+}
+
+test "list_folder_sort_keeps_folders_first" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("sort-folders")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        nav_dir(root.clone(), "album")?
+        nav_file(root.clone(), "a_20230101_000000.jpg", 3)?
+        nav_file(root.clone(), "b_20240101_000000.jpg", 3)?
+        let s: State = nav_fresh(root.clone())
+        s.sort = Sort.NameAsc
+        go(mut s, root.clone())
+        assert nav_names(s.entries) == ["album", "a_20230101_000000.jpg", "b_20240101_000000.jpg"]
+        set_sort(mut s, Sort.DateDesc)
+        assert nav_names(s.entries) == ["album", "b_20240101_000000.jpg", "a_20230101_000000.jpg"]
+        assert s.entries[0].kind is Kind.Folder
+    }
+}
+
+test "set_sort_keeps_the_same_file_selected" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("sort")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        nav_file(root.clone(), "a.jpg", 3)?
+        nav_file(root.clone(), "b.jpg", 3)?
+        nav_file(root.clone(), "c.jpg", 3)?
+        nav_set_mtime(std.path.join(root.clone(), "a.jpg"), 100)?
+        nav_set_mtime(std.path.join(root.clone(), "b.jpg"), 101)?
+        nav_set_mtime(std.path.join(root.clone(), "c.jpg"), 102)?
+        let s: State = nav_fresh(root.clone())
+        s.sort = Sort.NameAsc
+        go(mut s, root.clone())
+        select(mut s, 1)
+        let selected: str = s.entries[1].path.clone()
+        set_sort(mut s, Sort.DateDesc)
+        assert s.sort is Sort.DateDesc
+        assert s.entries[s.selected].path == selected
+        assert s.entries[s.selected].name == "b.jpg"
+    }
+}
+
+test "sort_by_keeps_the_selected_file_by_path" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("sort-by-selected")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        nav_file(root.clone(), "a.jpg", 30)?
+        nav_file(root.clone(), "b.mp4", 10)?
+        nav_file(root.clone(), "c.png", 20)?
+        let s: State = nav_fresh(root.clone())
+        s.sort = Sort.NameAsc
+        go(mut s, root.clone())
+        assert nav_names(s.entries) == ["a.jpg", "b.mp4", "c.png"]
+        select(mut s, 1)
+        let selected: str = s.entries[1].path.clone()
+        let moved: bool = false
+        for k in [SortKey.Date, SortKey.Name, SortKey.Size, SortKey.Type] {
+            let sort: Sort = default_for(k)
+            set_sort(mut s, sort)
+            assert s.sort == sort
+            assert s.entries.len() == 3
+            assert s.entries[s.selected].path == selected
+            assert s.entries[s.selected].name == "b.mp4"
+            moved = moved || s.selected != 1
+        }
+        assert moved
+    }
+}
+
+test "typing_selects_the_first_name_that_starts_with_it" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("typing-first")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        for name in ["apple.jpg", "apricot.jpg", "banana.jpg"] {
+            nav_file(root.clone(), name, 3)?
+        }
+        let s: State = nav_fresh(root.clone())
+        s.sort = Sort.NameAsc
+        go(mut s, root.clone())
+        type_text(mut s, "b", 0)
+        assert s.typed == "b"
+        assert s.typed_until.is_some()
+        assert s.entries[s.selected].name == "banana.jpg"
+    }
+}
+
+test "typing_more_letters_narrows_the_match" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("typing-narrow")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        for name in ["alpha.jpg", "beta.jpg", "bravo.jpg"] {
+            nav_file(root.clone(), name, 3)?
+        }
+        let s: State = nav_fresh(root.clone())
+        s.sort = Sort.NameAsc
+        go(mut s, root.clone())
+        type_text(mut s, "b", 0)
+        assert s.entries[s.selected].name == "beta.jpg"
+        type_text(mut s, "r", 500)
+        assert s.typed == "br"
+        assert s.entries[s.selected].name == "bravo.jpg"
+    }
+}
+
+test "typing_wraps_back_to_the_start" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("typing-wrap")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        for name in ["apple.jpg", "apricot.jpg", "banana.jpg"] {
+            nav_file(root.clone(), name, 3)?
+        }
+        let s: State = nav_fresh(root.clone())
+        s.sort = Sort.NameAsc
+        go(mut s, root.clone())
+        select(mut s, 2)
+        type_text(mut s, "a", 0)
+        assert s.selected == 0
+        assert s.entries[s.selected].name == "apple.jpg"
+    }
+}
+
+test "typing_after_a_pause_starts_a_new_search" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("typing-pause")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        nav_file(root.clone(), "apple.jpg", 3)?
+        nav_file(root.clone(), "banana.jpg", 3)?
+        let s: State = nav_fresh(root.clone())
+        s.sort = Sort.NameAsc
+        go(mut s, root.clone())
+        type_text(mut s, "b", 0)
+        assert s.entries[s.selected].name == "banana.jpg"
+        type_text(mut s, "a", 2_000)
+        assert s.typed == "a"
+        assert s.entries[s.selected].name == "apple.jpg"
+    }
+}
+
+test "typing_is_cleared_by_navigation" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("typing-clear")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        nav_file(root.clone(), "apple.jpg", 3)?
+        nav_file(root.clone(), "banana.jpg", 3)?
+        let s: State = nav_fresh(root.clone())
+        s.sort = Sort.NameAsc
+        go(mut s, root.clone())
+        type_text(mut s, "b", 0)
+        assert s.typed == "b"
+        move_by(mut s, 1)
+        assert s.typed.is_empty()
+        assert s.typed_until.is_none()
+        type_text(mut s, "a", 0)
+        assert s.typed == "a"
+        select(mut s, 0)
+        assert s.typed.is_empty()
+        assert s.typed_until.is_none()
+    }
+}
+
+test "toggle_hidden_lists_and_hides_dotfiles" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("hidden")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        nav_file(root.clone(), ".hidden.jpg", 3)?
+        nav_file(root.clone(), "shown.jpg", 3)?
+        let s: State = nav_fresh(root.clone())
+        s.sort = Sort.NameAsc
+        go(mut s, root.clone())
+        assert nav_names(s.entries) == ["shown.jpg"]
+        assert !s.show_hidden
+        toggle_hidden(mut s)
+        assert s.show_hidden
+        assert nav_names(s.entries) == [".hidden.jpg", "shown.jpg"]
+        toggle_hidden(mut s)
+        assert !s.show_hidden
+        assert nav_names(s.entries) == ["shown.jpg"]
+    }
+}
+
+test "going_pushes_history_and_drops_the_forward_entries" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("hist-push")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let a: str = nav_dir(root.clone(), "a")?
+        let b: str = nav_dir(root.clone(), "b")?
+        let c: str = nav_dir(root.clone(), "c")?
+        nav_file(a.clone(), "x.jpg", 3)?
+        let s: State = nav_fresh(root.clone())
+        s.sort = Sort.NameAsc
+        go(mut s, a.clone())
+        go(mut s, b.clone())
+        go_back(mut s)
+        assert s.history == [root.clone(), a.clone(), b.clone()]
+        assert s.history_at == 1
+        go(mut s, c.clone())
+        assert s.history == [root.clone(), a.clone(), c.clone()]
+        assert s.history_at == 2
+        go(mut s, c.clone())
+        assert s.history.len() == 3
+        assert s.history_at == 2
+    }
+}
+
+test "back_selects_the_folder_it_came_from" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("hist-back")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let beta: str = nav_dir(root.clone(), "beta")?
+        nav_dir(root.clone(), "alpha")?
+        nav_file(beta.clone(), "b1.jpg", 3)?
+        let s: State = nav_fresh(root.clone())
+        s.sort = Sort.NameAsc
+        go(mut s, beta.clone())
+        assert s.dir == beta
+        go_back(mut s)
+        assert s.dir == root
+        assert s.screen is Screen.Grid
+        assert s.history_at == 0
+        assert s.entries[s.selected].path == beta
+    }
+}
+
+test "forward_returns_and_selects_the_first_item" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("hist-forward")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let beta: str = nav_dir(root.clone(), "beta")?
+        nav_dir(root.clone(), "alpha")?
+        nav_file(beta.clone(), "b1.jpg", 3)?
+        nav_file(beta.clone(), "b2.jpg", 3)?
+        let s: State = nav_fresh(root.clone())
+        s.sort = Sort.NameAsc
+        go(mut s, beta.clone())
+        go_back(mut s)
+        go_forward(mut s)
+        assert s.dir == beta
+        assert s.history_at == 1
+        assert s.selected == 0
+        assert s.entries[0].name == "b1.jpg"
+    }
+}
+
+test "history_stops_at_both_ends" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("hist-ends")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let a: str = nav_dir(root.clone(), "a")?
+        nav_file(a.clone(), "x.jpg", 3)?
+        let s: State = nav_fresh(root.clone())
+        s.sort = Sort.NameAsc
+        go_back(mut s)
+        assert s.history_at == 0
+        assert s.dir == root
+        go(mut s, a.clone())
+        go_back(mut s)
+        assert s.dir == root
+        go_back(mut s)
+        assert s.dir == root
+        assert s.history_at == 0
+        go_forward(mut s)
+        assert s.dir == a
+        go_forward(mut s)
+        assert s.dir == a
+        assert s.history_at == 1
+    }
+}
+
+test "a_failed_listing_does_not_move_history" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("hist-fail")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let a: str = nav_dir(root.clone(), "a")?
+        let b: str = nav_dir(root.clone(), "b")?
+        nav_file(a.clone(), "x.jpg", 3)?
+        nav_file(b.clone(), "y.jpg", 3)?
+        let s: State = nav_fresh(root.clone())
+        s.sort = Sort.NameAsc
+        go(mut s, a.clone())
+        go(mut s, b.clone())
+        std.sys.Fs.remove_tree(a.clone())?
+        go_back(mut s)
+        assert s.dir == b
+        assert s.history_at == 2
+        assert s.error.is_some()
+        go(mut s, std.path.join(root.clone(), "missing"))
+        assert s.history == [root.clone(), a.clone(), b.clone()]
+        assert s.history_at == 2
+    }
+}
+
+test "a_failed_forward_keeps_history" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("hist-fwd-fail")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let a: str = nav_dir(root.clone(), "a")?
+        let b: str = nav_dir(root.clone(), "b")?
+        nav_file(a.clone(), "x.jpg", 3)?
+        nav_file(b.clone(), "y.jpg", 3)?
+        let s: State = nav_fresh(root.clone())
+        s.sort = Sort.NameAsc
+        go(mut s, a.clone())
+        go(mut s, b.clone())
+        go_back(mut s)
+        assert s.dir == a
+        assert s.history_at == 1
+        std.sys.Fs.remove_tree(b.clone())?
+        go_forward(mut s)
+        assert s.dir == a
+        assert s.history_at == 1
+        assert s.error.is_some()
+    }
+}
+
+test "history_is_capped_at_100" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("hist-cap")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let dirs: Vec<str> = Vec.new()
+        for i in 0..110 {
+            let name: str = "d"
+            std.text.push_u64(mut name, i)
+            dirs.push(nav_dir(root.clone(), name)?)
+        }
+        let s: State = nav_fresh(root.clone())
+        s.sort = Sort.NameAsc
+        for i in 0..dirs.len() {
+            go(mut s, dirs[i].clone())
+        }
+        assert s.history.len() == 100
+        assert s.history_at == 99
+        assert s.history[0] == dirs[10]
+        assert s.history[99] == dirs[109]
+    }
+}
+
+test "go_back_is_grid_only" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("hist-back-grid")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let a: str = nav_dir(root.clone(), "a")?
+        nav_file(a.clone(), "x.jpg", 3)?
+        let s: State = nav_fresh(root.clone())
+        s.sort = Sort.NameAsc
+        go(mut s, a.clone())
+        s.screen = Screen.Viewer
+        go_back(mut s)
+        assert s.dir == a
+        assert s.history_at == 1
+    }
+}
+
+test "go_forward_is_grid_only" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("hist-fwd-grid")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let a: str = nav_dir(root.clone(), "a")?
+        nav_file(a.clone(), "x.jpg", 3)?
+        let s: State = nav_fresh(root.clone())
+        s.sort = Sort.NameAsc
+        go(mut s, a.clone())
+        go_back(mut s)
+        s.screen = Screen.Viewer
+        go_forward(mut s)
+        assert s.dir == root
+        assert s.history_at == 0
+    }
+}
+
+test "go_up_at_a_root_stays_put" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let s: State = nav_fresh("/")
+        go_up(mut s)
+        assert s.dir == "/"
+        assert s.selected == 0
+        assert s.entries.is_empty()
+    }
+}

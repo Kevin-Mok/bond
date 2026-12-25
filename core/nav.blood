@@ -1,36 +1,351 @@
-/// Moving between folders and files, from `state.rs`. Stub: the `state-nav` card fills it in.
+/// Moving between folders and files, from `state.rs`. Card `state-nav`.
 namespace bondcore
 
-pub fn go(mut s: State, dir: str) {
+/// Opens `dir`, drops the history ahead of it, and records it in history.
+pub fn go(mut s: State, dir: str) needs { std.sys.Fs } {
+    clear_typed(mut s)
+    if !load(mut s, dir) {
+        return
+    }
+    push_history(mut s, dir)
 }
 
-pub fn go_back(mut s: State) {
+/// Opens the folder before `history_at`, selecting the folder it left. Grid only.
+pub fn go_back(mut s: State) needs { std.sys.Fs } {
+    if !(s.screen is Screen.Grid) || s.history_at == 0 {
+        return
+    }
+    clear_typed(mut s)
+    let from: str = s.dir.clone()
+    let at: u64 = s.history_at
+    s.history_at = s.history_at - 1
+    let target: str = s.history[s.history_at].clone()
+    if load(mut s, target) {
+        match index_of(s.entries, from) {
+            .Some(index) => select(mut s, index),
+            .None => {}
+        }
+    } else {
+        s.history_at = at
+    }
 }
 
-pub fn go_forward(mut s: State) {
+/// Opens the folder after `history_at`. Grid only.
+pub fn go_forward(mut s: State) needs { std.sys.Fs } {
+    if !(s.screen is Screen.Grid) || std.u64.saturating_add(s.history_at, 1) >= s.history.len() {
+        return
+    }
+    clear_typed(mut s)
+    let at: u64 = s.history_at
+    s.history_at = s.history_at + 1
+    let target: str = s.history[s.history_at].clone()
+    if !load(mut s, target) {
+        s.history_at = at
+    }
 }
 
-pub fn go_up(mut s: State) {
+/// Opens the parent folder and keeps the selection, clamped to the new listing.
+pub fn go_up(mut s: State) needs { std.sys.Fs } {
+    let parent: str = std.path.parent(s.dir) ?? return
+    let index: u64 = s.selected
+    go(mut s, parent)
+    select(mut s, index)
 }
 
-pub fn open_selected(mut s: State) -> Vec<Effect> {
-    Vec.new()
+/// Opens the selected folder or photo, or asks the app to open the file.
+pub fn open_selected(mut s: State) -> Vec<Effect> needs { std.sys.Fs } {
+    clear_typed(mut s)
+    let effects: Vec<Effect> = Vec.new()
+    let entry: Entry = s.entries.get_cloned(s.selected) ?? return effects
+    let kind: Kind = entry.kind
+    let path: str = entry.path.clone()
+    match kind {
+        .Image => {
+            s.screen = Screen.Viewer
+            s.actual_pending = false
+            s.view = PhotoView { zoom: 1.0, pan: (0.0, 0.0), quarter_turns: 0 }
+        },
+        .Folder => go(mut s, path),
+        _ => effects.push(Effect.OpenFile { path: path }),
+    }
+    effects
 }
 
+/// Selects entry `index`, clamped, and keeps the viewer on a photo or video.
 pub fn select(mut s: State, index: u64) {
+    clear_typed(mut s)
+    select_plain(mut s, index)
 }
 
+/// Moves the selection by `by`, clamped in the grid and stopping at the ends in the viewer.
 pub fn move_by(mut s: State, by: i64) {
+    clear_typed(mut s)
+    if s.screen is Screen.Viewer {
+        let count: u64 = std.i64.abs(by).to_u64()
+        let step: i64 = if by >= 0 { 1 } else { -1 }
+        let k: u64 = 0
+        while k < count {
+            match neighbour_of(s, s.selected, step) {
+                .Some(next) => s.selected = next,
+                .None => break,
+            }
+            k = k + 1
+        }
+    } else {
+        let last: u64 = std.u64.saturating_sub(s.entries.len(), 1)
+        if by >= 0 {
+            let next: u64 = std.u64.saturating_add(s.selected, by.to_u64())
+            s.selected = std.num.min<u64>(next, last)
+        } else {
+            let back: u64 = std.i64.abs(by).to_u64()
+            s.selected = std.num.min<u64>(std.u64.saturating_sub(s.selected, back), last)
+        }
+    }
+    after_navigation(mut s)
 }
 
+/// Appends typed letters and selects the first name that starts with them.
+///
+/// A buffer last extended before `now_ms` minus a second starts a new search. The scan starts
+/// at the selected entry, wraps to the start, and leaves the selection alone when nothing
+/// matches.
 pub fn type_text(mut s: State, text: str, now_ms: u64) {
+    let expired: bool = match s.typed_until {
+        .Some(until) => now_ms >= until.to_u64(),
+        .None => true,
+    }
+    if expired {
+        s.typed = ""
+    }
+    s.typed.push(text)
+    s.typed_until = .Some(std.u64.saturating_add(now_ms, 1_000).to_i64())
+    let needle: str = std.text.ascii_lower_str(s.typed)
+    if s.entries.len() == 0 {
+        return
+    }
+    let start: u64 = std.num.min<u64>(s.selected, s.entries.len() - 1)
+    let found: Option<u64> = find_starting(s.entries, start, needle)
+    match found {
+        .Some(index) => select_plain(mut s, index),
+        .None => {}
+    }
 }
 
-pub fn set_sort(mut s: State, sort: Sort) {
+/// Sorts the current folder again, keeping the selected file by path.
+pub fn set_sort(mut s: State, sort: Sort) needs { std.sys.Fs } {
+    if sort == s.sort {
+        return
+    }
+    if relist(mut s, sort) {
+        s.sort = sort
+    }
 }
 
-pub fn toggle_folders(mut s: State) {
+/// Shows or hides folder tiles, listing the folder again.
+pub fn toggle_folders(mut s: State) needs { std.sys.Fs } {
+    clear_typed(mut s)
+    s.show_folders = !s.show_folders
+    let _ = relist(mut s, s.sort)
 }
 
-pub fn toggle_hidden(mut s: State) {
+/// Shows or hides names that start with a dot, listing the folder again.
+pub fn toggle_hidden(mut s: State) needs { std.sys.Fs } {
+    s.show_hidden = !s.show_hidden
+    let _ = relist(mut s, s.sort)
+}
+
+/// `Action` handlers drop a type-ahead search before they run.
+priv fn clear_typed(mut s: State) {
+    s.typed = ""
+    s.typed_until = .None
+}
+
+/// The grid selection, kept on a photo or video in the viewer, without clearing the typed text.
+priv fn select_plain(mut s: State, index: u64) {
+    s.selected = std.num.min<u64>(index, std.u64.saturating_sub(s.entries.len(), 1))
+    settle_viewer(mut s)
+    after_navigation(mut s)
+}
+
+/// Moves the viewer off an entry it cannot show, to the next one it can or else the one before.
+priv fn settle_viewer(mut s: State) {
+    if !(s.screen is Screen.Viewer) {
+        return
+    }
+    let entry: Entry = s.entries.get_cloned(s.selected) ?? return
+    if showable(entry.kind) {
+        return
+    }
+    match neighbour_of(s, s.selected, 1) {
+        .Some(next) => s.selected = next,
+        .None => match neighbour_of(s, s.selected, -1) {
+            .Some(previous) => s.selected = previous,
+            .None => {}
+        },
+    }
+}
+
+/// The nearest photo or video from `from` in the direction of `step`, not counting `from`.
+priv fn neighbour_of(s: State, from: u64, step: i64) -> Option<u64> {
+    let len: u64 = s.entries.len()
+    if step >= 0 {
+        let i: u64 = std.u64.saturating_add(from, 1)
+        while i < len {
+            if showable(s.entries[i].kind) {
+                return .Some(i)
+            }
+            i = i + 1
+        }
+    } else {
+        let i: u64 = std.num.min<u64>(from, len)
+        while i > 0 {
+            i = i - 1
+            if showable(s.entries[i].kind) {
+                return .Some(i)
+            }
+        }
+    }
+    .None
+}
+
+/// Whether the viewer can show this kind of entry.
+priv fn showable(kind: Kind) -> bool {
+    kind is Kind.Image | Kind.Video
+}
+
+/// Movement changes what the viewer shows, so its zoom and pending 100% start over.
+priv fn after_navigation(mut s: State) {
+    if s.screen is Screen.Viewer {
+        s.actual_pending = false
+        s.view = PhotoView { zoom: 1.0, pan: (0.0, 0.0), quarter_turns: 0 }
+    }
+}
+
+/// Lists `dir` into the state, clearing anything that belonged to the folder before it.
+priv fn load(mut s: State, dir: str) -> bool needs { std.sys.Fs } {
+    let _checked: Vec<std.sys.DirEntry> = try {
+        std.sys.Fs.list(dir)?
+    } catch {
+        std.sys.IoError { .. } => {
+            s.error = .Some("$dir: couldn't be listed")
+            return false
+        },
+    }
+    let (folders, files) = list_with(dir, s.sort, s.show_hidden)
+    let subdirs: Vec<str> = Vec.new()
+    for i in 0..folders.len() {
+        subdirs.push(folders[i].path.clone())
+    }
+    s.dir = dir.clone()
+    s.subdirs = subdirs
+    s.entries = shown_entries(s.show_folders, folders, files)
+    s.screen = Screen.Grid
+    s.selected = 0
+    s.actual_pending = false
+    s.marked.clear()
+    s.marquee = .None
+    s.details = Map.new()
+    s.picked = false
+    s.anchor = 0
+    s.confirm_delete = .None
+    s.error = .None
+    true
+}
+
+/// Lists `self.dir` again with `sort`, keeping the selection and anchor by path.
+priv fn relist(mut s: State, sort: Sort) -> bool needs { std.sys.Fs } {
+    let selected: Option<str> = entry_path(s, s.selected)
+    let anchor: Option<str> = entry_path(s, s.anchor)
+    let _checked: Vec<std.sys.DirEntry> = try {
+        std.sys.Fs.list(s.dir)?
+    } catch {
+        std.sys.IoError { .. } => {
+            s.error = .Some(s.dir.clone())
+            return false
+        },
+    }
+    let (folders, files) = list_with(s.dir, sort, s.show_hidden)
+    let subdirs: Vec<str> = Vec.new()
+    for i in 0..folders.len() {
+        subdirs.push(folders[i].path.clone())
+    }
+    s.subdirs = subdirs
+    s.entries = shown_entries(s.show_folders, folders, files)
+    let selected_at: u64 = match selected {
+        .Some(path) => match index_of(s.entries, path) {
+            .Some(index) => index,
+            .None => s.selected,
+        },
+        .None => s.selected,
+    }
+    let last: u64 = std.u64.saturating_sub(s.entries.len(), 1)
+    s.selected = std.num.min<u64>(selected_at, last)
+    match anchor {
+        .Some(path) => match index_of(s.entries, path) {
+            .Some(index) => s.anchor = index,
+            .None => {}
+        },
+        .None => {}
+    }
+    true
+}
+
+/// The path of entry `index`, when there is one.
+priv fn entry_path(s: State, index: u64) -> Option<str> {
+    match s.entries.get_cloned(index) {
+        .Some(entry) => .Some(entry.path),
+        .None => .None,
+    }
+}
+
+/// The position of the entry at `path`.
+priv fn index_of(entries: [Entry], path: str) -> Option<u64> {
+    for i in 0..entries.len() {
+        if entries[i].path == path {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// The first name at or after `start` that starts with `needle`, wrapping to the start.
+priv fn find_starting(entries: [Entry], start: u64, needle: str) -> Option<u64> {
+    let len: u64 = entries.len()
+    let i: u64 = start
+    while i < len {
+        if starts_with(entries[i].name, needle) {
+            return .Some(i)
+        }
+        i = i + 1
+    }
+    let j: u64 = 0
+    while j < start {
+        if starts_with(entries[j].name, needle) {
+            return .Some(j)
+        }
+        j = j + 1
+    }
+    .None
+}
+
+/// Whether a name starts with `needle`, ignoring ASCII case.
+priv fn starts_with(name: str, needle: str) -> bool {
+    std.text.ascii_lower_str(name).starts_with(needle)
+}
+
+/// Drops every history entry after `history_at`, then pushes `dir` unless it is the last.
+priv fn push_history(mut s: State, dir: str) {
+    let keep: u64 = std.u64.saturating_add(s.history_at, 1)
+    if keep < s.history.len() {
+        s.history = s.history.slice(0, keep)
+    }
+    let same: bool = s.history.len() > 0 && s.history[s.history.len() - 1] == dir
+    if !same {
+        s.history.push(dir.clone())
+    }
+    if s.history.len() > 100 {
+        let drop: u64 = s.history.len() - 100
+        s.history = s.history.slice(drop, s.history.len())
+    }
+    s.history_at = s.history.len() - 1
 }
