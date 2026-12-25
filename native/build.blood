@@ -187,8 +187,17 @@ pub fn build_copies(src: str, m_file: str, l_file: Option<str>) needs { std.sys.
 }
 
 /// Whether `path` already starts with a copy header this project can read.
+///
+/// The head is read through a descriptor at offset 0 rather than `read_regular_bounded`,
+/// because that run refuses any file longer than its `max_bytes` and a copy file is always
+/// longer than its own 64-byte header.
 priv fn copy_readable(path: str) -> bool needs { std.sys.Fs } {
-    let head: std.bytes.Bytes = try { std.sys.Fs.read_regular_bounded(path, 64u64)? } catch {
+    let fd: std.os.Fd = try { std.sys.Fs.open(path, std.sys.OpenHow.Read)? } catch {
+        std.sys.IoError { .. } => return false,
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+    let head: std.bytes.Bytes = std.bytes.Bytes.with_capacity(64u64)
+    try { std.sys.Fs.read_at(fd, 0u64, 64u64, mut head)? } catch {
         std.sys.IoError { .. } => return false,
     }
     if head.len() < 64u64 {
