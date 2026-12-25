@@ -19,11 +19,12 @@ Goal: port all of Fondly to Blood, with zoom that never waits for a thumbnail an
 
 ## Constraints
 - Nothing starts before approval: no code, downloads, workers or messages to other sessions.
-- Even after approval, ask before: remote or push, `sudo`, installing or changing default apps, building sharp copies for the whole library, posting upstream.
+- Even after approval, ask before: any `sudo`; installing or changing default apps and the file picker; building sharp copies for the whole library; posting upstream at anomalyco/blood.
 - Never write in photo folders. Real names, paths and frames never enter Git, logs or worker prompts. Workers never read `/home/kevin/coding/fondly/.local`.
 - Do not edit `/home/kevin/coding/vid-backend-blood` or `/home/kevin/coding/ranger-blood`; other sessions own them.
 - Workers use `opendesign/deepseek-v4.1-flash-eco` only.
 - One eco worker at a time, in plan order. The orchestrator implements no step itself (Kevin, about 22:15).
+- Another session also writes in this checkout on purpose (Kevin, 23:14). The orchestrator lists `git status --short` and any new commit before each launch, and records a foreign commit instead of fighting it.
 
 ## Decisions
 - Kevin: sharp copies in `/mnt/usb-8tb/thumbnails`, 100 GB cap. Videos play inside the viewer.
@@ -33,16 +34,16 @@ Goal: port all of Fondly to Blood, with zoom that never waits for a thumbnail an
 - Fondly stays installed and default.
 - Kevin approved the plan as written and chose eco workers for steps 1-4 too (about 22:15, OpenCode).
 - Step 1 is two eco runs: `bootstrap` (scaffold), then `bootstrap-contract` (stubs and fixtures). Briefs: `prompts/bondly-bootstrap.md`, `prompts/bondly-contract.md`.
+- Kevin confirmed the `origin` remote is his and chose push-every-commit: fetch, rebase, rerun the gate, push, never force (23:14).
 - Skill admission gate for `.agents/skills/blood-tui` and `AGENTS.md`: PASS. `vetted-skills.md` has no `blood-tui` entry; ranger-blood and bvid carry the same project skill. Value 4, uniqueness 2, score about 6.6 (cost about 152), description opens with its trigger. Not recorded in linux-config: `docs/skill-admissions.md` there is machine-generated and that checkout holds other sessions' uncommitted work.
 
 ## Current State
-- `/home/kevin/coding/bondly`, branch `main`, one commit ahead of `origin/main`. History: `30051ff` plan, `562f306` approval and briefs, `843e297` scaffold, `1e16efc` run-1 evidence, `85ab33d` foreign README commit, `7e80b82` contract stubs and fixtures.
+- `/home/kevin/coding/bondly`, branch `main`. History: `30051ff` plan, `562f306` approval and briefs, `843e297` scaffold, `1e16efc` run-1 evidence, `85ab33d` README (another session), `7e80b82` contract stubs and fixtures, `2d5b640` contract evidence, this commit. `origin` is `git@github.com:Kevin-Mok/bondly.git`; push every commit.
 - Step 1 is complete: workspace, scripts, `core/types.blood`, `core/state.blood` stub, 22 card stubs with empty `_tests.blood`, `native/shim.c` with six C stubs, `scripts/fixtures`. No app, no spike, no card yet.
-- A remote `origin` (`git@github.com:Kevin-Mok/bondly.git`) exists and `85ab33d` was pushed at 23:04:34. The plan says local commits only and asks before pushing. Kevin's answer is pending (asked at 23:13).
 - `/mnt/usb-8tb/thumbnails` exists and is empty.
 - Environment checked at 22:12: `blood 0.0.22` in `~/.blood/bin` (not on PATH), ranger-blood `.ref/blood` at v0.0.22, Fondly `3058858`, `opendesign/deepseek-v4.1-flash-eco` in `opencode models`, `handoff-sa` on PATH.
-- Incident 1, 22:15 to 22:22: another session wrote the scaffold, `core/types.blood` and all 22 stubs in this checkout, uncommitted. Its process was not identified. Kevin stopped it and chose eco for every step. By 22:40 every file was gone, `.ref` included, and the checkout held only the two briefs. Lesson: `tasks/lessons.md`.
-- Incident 2, 22:55:31 and 23:04:34: a foreign commit `85ab33d` (README only, 42+/12-) landed during run 2, then `origin` and a push of `85ab33d` appeared. The eco worker's log holds no push, remote add or `gh` command. Every commit is authored with Kevin's Git identity, so authorship tells nothing. A session titled "Bondly card bootstrap" was last active at 23:05.
+- Incident 1, 22:15 to 22:22: another session wrote the scaffold, `core/types.blood` and all 22 stubs in this checkout, uncommitted. Kevin stopped it and chose eco for every step. By 22:40 every file was gone, `.ref` included. Lesson: `tasks/lessons.md`.
+- Incident 2, 22:55 and 23:04: another session added a README commit `85ab33d` and the `origin` remote, then pushed `85ab33d`. Kevin confirmed both his, writing here on purpose. The eco runners never pushed.
 
 ## Evidence and Failed Attempts
 - DC1 — met — `git ls-files --error-unmatch plans/bondly.md prompts/bondly-card.md` → both listed — commit `30051ff`
@@ -55,7 +56,7 @@ Goal: port all of Fondly to Blood, with zoom that never waits for a thumbnail an
 - DC5 — open — no code — plan, "Verification" 4
 - DC6 — open — bvid's player quit by itself in 3 of about 8 full-screen runs — `/home/kevin/coding/vid-backend-blood/.harness/bvid/progress.md`
 - DC7 — open — no code — plan, "Verification" 6
-- Failed attempts: none. Two incidents (22:15, 22:55) were stopped or absorbed before damage.
+- Failed attempts: none. Two incidents (22:15, 22:55) were resolved with Kevin before damage.
 
 ## Artifacts
 - [Plan](../../plans/bondly.md): design, measurements, contract, cards, checks
@@ -63,11 +64,9 @@ Goal: port all of Fondly to Blood, with zoom that never waits for a thumbnail an
 - [Checks](checks.md): which plan claims were verified
 
 ## Blockers
-- Kevin: was the new remote and its push his doing, and should bondly push every commit from now on?
-- Kevin: is another session still writing in this checkout? Incident 2 says one may be.
 - For DC6 only: bvid's quit bug, owned by session `bvid-video-player-terminal`.
 
 ## Ordered Next Actions
-1. Owner: Kevin — Action: answer the two questions asked in this OpenCode session at 23:13 — Expected: "push every commit" or "keep local only", and whether another writer is active — Stop if: an answer contradicts the plan's safety lines
-2. Owner: Claude — Action: `cd /home/kevin/coding/bondly && git fetch origin && git rebase origin/main` and push only if Kevin allows it, then write `prompts/bondly-bc7-spike.md` — Expected: one push or none, and a brief with owned files, a measured gate and a commit subject — Stop if: `git status --short` shows a file this session did not make
+1. Owner: Claude — Action: `cd /home/kevin/coding/bondly && scripts/vendor && PATH="$HOME/.blood/bin:$PATH" blood check core native app && git fetch origin && git rebase origin/main && git push` — Expected: the gate exits 0, the rebase is a no-op or fast, and `git status` shows the branch level with `origin/main` — Stop if: the gate fails or the push is rejected
+2. Owner: Claude — Action: write `prompts/bondly-bc7-spike.md` — Expected: owned files, the measured gate and a commit subject, beside the plan's step 3 table row — Stop if: the spike cannot be measured by a script
 3. Owner: Claude — Action: `cd /home/kevin/coding/bondly && handoff-sa plans/bondly.md bc7-spike` — Expected: the brief's gate (99% of 600 tiles within 16.7 ms, 8 MP/s per thread, no edge bleeding) — Stop if: BC7 is unavailable or the encoder stays under 8 MP/s per thread; revise the plan instead

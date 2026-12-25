@@ -23,11 +23,11 @@ The worker prompt is `prompts/bondly-card.md`. The handoff is `.harness/bondly/p
 | Where videos play | Kevin: **inside the viewer**, falling back to bvid's own window |
 | Small and medium copies | `~/.cache/bondly` on the NVMe drive, about 6 GB, always kept |
 | Name | `bondly`, installed beside `fondly`. Fondly stays the default until Kevin switches |
-| Git | Local commits only. No remote exists |
+| Git | `origin` is `git@github.com:Kevin-Mok/bondly.git`. Push every commit after a fetch, a rebase and the gate; never force (Kevin, 23:14) |
 
-**Approving this plan allows:** local commits in `bondly`; downloading `bc7enc16.c/.h`; writing to `~/.cache/bondly` and `/mnt/usb-8tb/thumbnails`; one message to the bvid session; launching the eco workers below.
+**Approving this plan allows:** commits in `bondly`, pushed to `origin`; downloading `bc7enc16.c/.h`; writing to `~/.cache/bondly` and `/mnt/usb-8tb/thumbnails`; one message to the bvid session; launching the eco workers below.
 
-**Ask Kevin again before:** creating a remote or pushing; any `sudo`; installing, changing default apps or the file picker; building sharp copies for the whole library (hours of USB disk use); opening anything upstream at anomalyco/blood.
+**Ask Kevin again before:** any `sudo`; installing, changing default apps or the file picker; building sharp copies for the whole library (hours of USB disk use); opening anything upstream at anomalyco/blood.
 
 ## Facts measured on this machine (2026-12-24)
 
