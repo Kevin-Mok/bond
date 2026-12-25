@@ -1,6 +1,6 @@
 # Checks on plans/bondly.md (2026-12-24)
 
-Checked by the plan's author against source. **No independent reviewer ran.**
+Checked by the plan's author against source. **No independent reviewer ran.** On 2026-12-25 the orchestrator reran each spike gate itself and read the screenshots.
 
 | Claim | Verdict | Evidence |
 |---|---|---|
@@ -12,9 +12,13 @@ Checked by the plan's author against source. **No independent reviewer ran.**
 | Dialogs come from `ui/mod.rs` | incorrect, fixed | They are in `ui/naming.rs`, `ui/grid.rs` and `main.rs` |
 | Blood v0.0.22 can be cloned from ranger-blood's local copy | correct | Test clone reported `v0.0.22`; removed afterwards |
 | The video decoder does not speed up pictures | correct | Timings in the plan's facts table, run in the planning session |
-| BC7 encoder reaches 8 MP/s per thread | unresolved | `bc7-spike` |
+| BC7 encoder reaches 8 MP/s per thread | correct | 36.3 to 37.5 MP/s on one thread over four runs, 2.8 MP 2048x1365, 2026-12-25 |
+| 600 BC7 tiles sweep 96 to 1024 pt inside 16.7 ms | correct | 600 frames with 600 distinct bind groups: p99 6.47-7.83 ms, max 7.2-25.2 ms over four runs |
+| BC7 copies show no edge bleed | correct where visible | screenshot pixel scan: 6 px of pure background between tiles, no blended pixel; orchestrator read the image |
 | Tiles can glide between columns with `View.shared` | unresolved | `glide-spike` |
 | An mpv window can sit inside a Blood window without flicker | unresolved | `video-spike` |
 | Zoom, launch and memory targets | unresolved | No code exists |
 
-Counts: 6 correct (1 after a fix), 2 incorrect and fixed, 4 unresolved.
+Counts: 9 correct (1 after a fix), 2 incorrect and fixed, 3 unresolved.
+
+`bc7-spike` verdict: go. `upload_bc7` takes a square page chain, smallest level first, with mips stopping at 4 px, so the join step must shape pages. The patch also makes mailbox the default present mode, with a Fifo fallback.

@@ -383,7 +383,7 @@ No command in this plan has run yet in `bondly`, because the folder is empty. Th
 
 - [x] 1 `bootstrap`, `bootstrap-contract`
 - [ ] 2 `bvid-contract`
-- [ ] 3 `bc7-spike`, `glide-spike`, `video-spike`
+- [ ] 3 `glide-spike`, `video-spike` (bc7-spike: go 2026-12-25, p99 6.47-7.83 ms, 36-37 MP/s)
 - [ ] 4 `host-patches`
 - [ ] 5 Wave 1, wave 2, wave 3
 - [ ] 6 Join
