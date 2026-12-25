@@ -1,24 +1,134 @@
-/// Grid and viewer zoom, 100%, rotate and leave, from `state.rs`. Stub: the `state-viewer` card fills it in.
+/// Grid and viewer zoom, 100%, rotate and leave, from `state.rs`. Card `state-viewer`.
 namespace bondcore
 
+/// The smallest grid cell, from `zoom.rs`.
+priv const VIEW_MIN_CELL: f32 = 96.0
+
+/// One viewer zoom step, and how far it may go.
+priv const VIEW_STEP: f32 = 1.2
+priv const VIEW_MAX: f32 = 32.0
+
+/// Whether the viewer can show this entry, as `state.rs` `viewable` decides.
+priv fn viewing_showable(kind: Kind) -> bool {
+    kind is Kind.Image | Kind.Video
+}
+
+/// One grid zoom step, clamped to `96..=max` by `zoom.rs`.
+///
+/// The app keeps the selected tile in view from the new `cell` and `cols`; `snap_cols` is
+/// dropped so a width change lays the grid out afresh.
 pub fn grid_zoom(mut s: State, up: bool, max: f32) {
+    if !(s.screen is Screen.Grid) {
+        return
+    }
+    let top: f32 = std.f32.max(max, VIEW_MIN_CELL)
+    s.cell = step(s.cell, up, top)
+    s.snap_cols = .None
 }
 
+/// One viewer zoom step about `pointer`, between 1.0 (fit) and 32, in points.
+///
+/// The image point under the pointer stays under it. `pan` is measured from the centred
+/// position, so a point `d` from the centre at `zoom` sits at `d + pan`, and after the step
+/// the same point is at `(d + pan) * factor`. The displayed size cancels, so no image size
+/// is needed here.
 pub fn viewer_zoom(mut s: State, up: bool, pointer: (f32, f32)) {
+    if !(s.screen is Screen.Viewer) {
+        return
+    }
+    let factor: f32 = if up { VIEW_STEP } else { 1.0 / VIEW_STEP }
+    let zoom: f32 = std.f32.clamp(s.view.zoom * factor, 1.0, VIEW_MAX)
+    let real: f32 = zoom / s.view.zoom
+    let half: (f32, f32) = (s.win.0 / 2.0, s.win.1 / 2.0)
+    let pan: (f32, f32) = if zoom <= 1.0 {
+        (0.0, 0.0)
+    } else {
+        (
+            pointer.0 - half.0 - (pointer.0 - half.0 - s.view.pan.0) * real,
+            pointer.1 - half.1 - (pointer.1 - half.1 - s.view.pan.1) * real,
+        )
+    }
+    s.view = PhotoView {
+        zoom: zoom,
+        pan: pan,
+        quarter_turns: s.view.quarter_turns,
+    }
 }
 
+/// Asks for one image pixel per device pixel of the original.
+///
+/// The size is only known to the app, so the wait is recorded and `note_full_size` applies it
+/// when the original arrives, or ends it when it cannot.
 pub fn show_actual(mut s: State) {
+    if !(s.screen is Screen.Viewer) {
+        return
+    }
+    s.actual_pending = true
 }
 
-pub fn turn(mut s: State, quarter_turns: i64) {
-}
-
-pub fn leave_viewer(mut s: State) {
-}
-
+/// The app report of the original's size for entry `index`: `.Some` applies a waiting 100%.
+///
+/// A delivery for another file, without a wait, or with an empty size is not the original,
+/// and `.None` ends the wait because waiting forever would leave 100% stuck off.
 pub fn note_full_size(mut s: State, index: u64, size: Option<(f32, f32)>) {
+    if !s.actual_pending || !(s.screen is Screen.Viewer) || index != s.selected {
+        return
+    }
+    let dims: (f32, f32) = match size {
+        .Some(d) => d,
+        .None => {
+            s.actual_pending = false
+            return
+        },
+    }
+    s.actual_pending = false
+    if dims.0 <= 0.0 || dims.1 <= 0.0 {
+        return
+    }
+    s.view = actual_size(s.view, s.win, dims, s.scale)
 }
 
+/// Turns the photo by a quarter turn, clockwise for positive counts, in the viewer only.
+pub fn turn(mut s: State, quarter_turns: i64) {
+    if !(s.screen is Screen.Viewer) {
+        return
+    }
+    let by: u8 = std.i64.rem_floor(quarter_turns, 4).to_u8()
+    s.view.quarter_turns = (s.view.quarter_turns + by) % 4
+}
+
+/// Closes the viewer and ends a waiting 100%. The photo keeps its zoom and turn.
+pub fn leave_viewer(mut s: State) {
+    if !(s.screen is Screen.Viewer) {
+        return
+    }
+    s.screen = Screen.Grid
+    s.actual_pending = false
+}
+
+/// The nearest photo or video from `from` in the direction of `by`, not counting `from`.
+///
+/// The viewer walks the folder this way, skipping folders, sounds and other files.
 pub fn neighbour(s: State, from: u64, by: i64) -> Option<u64> {
+    let len: u64 = s.entries.len()
+    if by >= 0 {
+        let i: u64 = std.u64.saturating_add(from, 1)
+        while i < len {
+            let entry: Entry = s.entries.get_cloned(i) ?? break
+            if viewing_showable(entry.kind) {
+                return .Some(i)
+            }
+            i = i + 1
+        }
+        return .None
+    }
+    let i: u64 = std.num.min<u64>(from, len)
+    while i > 0 {
+        i = i - 1
+        let entry: Entry = s.entries.get_cloned(i) ?? break
+        if viewing_showable(entry.kind) {
+            return .Some(i)
+        }
+    }
     .None
 }

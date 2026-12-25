@@ -1,0 +1,282 @@
+namespace bondcore
+
+/// One listed entry for these tests. Nothing here is ever opened.
+priv fn view_entry(name: str, kind: Kind) -> Entry {
+    Entry { path: "/pics/$name", name: name.clone(), kind, mtime: 1, taken: 1, size: 1 }
+}
+
+/// A grid state on the fake folder `/pics`, with a 500 x 400 point window.
+priv fn view_state(move entries: Vec<Entry>) -> State {
+    let len: u64 = entries.len()
+    State {
+        dir: "/pics",
+        cell: 200.0,
+        visible: (0u64, len),
+        win: (500.0, 400.0),
+        view: PhotoView { zoom: 1.0, pan: (0.0, 0.0), quarter_turns: 0 },
+        entries,
+    }
+}
+
+/// The same state with the viewer open on the first entry.
+priv fn view_in_viewer(move entries: Vec<Entry>) -> State {
+    let s: State = view_state(move entries)
+    s.screen = Screen.Viewer
+    s
+}
+
+/// The entries of one photo, `a.jpg`.
+priv fn view_photo_entries() -> Vec<Entry> {
+    let entries: Vec<Entry> = Vec.new()
+    entries.push(view_entry("a.jpg", .Image))
+    entries
+}
+
+/// The viewer open on one photo, for the 100% tests.
+priv fn view_one() -> State {
+    view_in_viewer(move view_photo_entries())
+}
+
+/// `count` photos named `0.jpg` onwards, in name order.
+priv fn view_photos(count: u64) -> State {
+    let entries: Vec<Entry> = Vec.new()
+    for i in 0..count {
+        entries.push(view_entry("$i.jpg", .Image))
+    }
+    view_state(move entries)
+}
+
+/// A folder, a photo, a text file and a video, in that order.
+priv fn view_mixed() -> State {
+    let entries: Vec<Entry> = Vec.new()
+    entries.push(view_entry("album", .Folder))
+    entries.push(view_entry("b.jpg", .Image))
+    entries.push(view_entry("c.txt", .Other))
+    entries.push(view_entry("d.mp4", .Video))
+    view_state(move entries)
+}
+
+/// One float inside a hundredth, as `zoom.rs` tests do.
+priv fn view_near(a: f32, b: f32) -> bool {
+    std.f32.abs(a - b) < 0.01
+}
+
+/// An entry index as an integer, so one assert covers `Option`.
+priv fn view_at(index: Option<u64>) -> i64 {
+    match index {
+        .Some(i) => i.to_i64(),
+        .None => -1,
+    }
+}
+
+test "grid_zoom_steps_and_clamps" {
+    let s: State = view_photos(3)
+    s.cell = 200.0
+    grid_zoom(mut s, true, 1_000.0)
+    assert view_near(s.cell, 240.0)
+    grid_zoom(mut s, false, 1_000.0)
+    assert view_near(s.cell, 200.0)
+    for _ in 0..20 {
+        grid_zoom(mut s, true, 1_000.0)
+    }
+    assert s.cell <= 1_000.0
+    for _ in 0..20 {
+        grid_zoom(mut s, false, 1_000.0)
+    }
+    assert view_near(s.cell, 96.0)
+}
+
+test "grid_zoom_clears_snap_cols" {
+    let s: State = view_photos(3)
+    s.snap_cols = .Some(4)
+    grid_zoom(mut s, true, 1_000.0)
+    assert s.snap_cols.is_none()
+}
+
+test "grid_zoom_is_grid_only" {
+    let s: State = view_in_viewer(Vec.new())
+    s.cell = 200.0
+    grid_zoom(mut s, true, 1_000.0)
+    assert s.cell == 200.0
+    assert s.snap_cols.is_none()
+}
+
+test "viewer_zoom_in_and_out" {
+    let s: State = view_in_viewer(Vec.new())
+    s.scale = 1.0
+    s.win = (500.0, 400.0)
+    let centre: (f32, f32) = (250.0, 200.0)
+    viewer_zoom(mut s, true, centre)
+    assert s.view.zoom > 1.0
+    viewer_zoom(mut s, false, centre)
+    assert view_near(s.view.zoom, 1.0)
+    viewer_zoom(mut s, false, centre)
+    assert view_near(s.view.zoom, 1.0)
+    assert s.view.pan == (0.0, 0.0)
+}
+
+test "viewer_zoom_stops_at_thirty_two" {
+    let s: State = view_in_viewer(Vec.new())
+    s.win = (500.0, 400.0)
+    let centre: (f32, f32) = (250.0, 200.0)
+    for _ in 0..60 {
+        viewer_zoom(mut s, true, centre)
+    }
+    assert s.view.zoom <= 32.001
+    assert s.view.zoom > 31.0
+}
+
+test "viewer_zoom_about_the_pointer" {
+    let s: State = view_in_viewer(Vec.new())
+    s.win = (500.0, 400.0)
+    s.view = PhotoView { zoom: 2.0, pan: (10.0, -20.0), quarter_turns: 0 }
+    viewer_zoom(mut s, true, (350.0, 200.0))
+    assert view_near(s.view.zoom, 2.4)
+    // The point 100 points right of centre stays put, so the pan moves the other way.
+    assert view_near(s.view.pan.0, -8.0)
+    assert view_near(s.view.pan.1, -24.0)
+}
+
+test "viewer_zoom_is_viewer_only" {
+    let s: State = view_photos(1)
+    s.view = PhotoView { zoom: 1.5, pan: (1.0, 2.0), quarter_turns: 0 }
+    viewer_zoom(mut s, true, (250.0, 200.0))
+    assert s.view.zoom == 1.5
+    assert s.view.pan == (1.0, 2.0)
+}
+
+test "viewer_zoom_keeps_the_quarter_turn" {
+    let s: State = view_in_viewer(Vec.new())
+    s.view = PhotoView { zoom: 1.0, pan: (0.0, 0.0), quarter_turns: 3 }
+    viewer_zoom(mut s, true, (250.0, 200.0))
+    assert s.view.zoom > 1.0
+    assert s.view.quarter_turns == 3
+}
+
+test "actual_size_waits_for_the_full_size_photo" {
+    let s: State = view_one()
+    s.scale = 2.0
+    s.win = (500.0, 300.0)
+    show_actual(mut s)
+    assert s.actual_pending
+    assert view_near(s.view.zoom, 1.0)
+    note_full_size(mut s, 0, .Some((1000.0, 800.0)))
+    assert !s.actual_pending
+    assert s.view.pan == (0.0, 0.0)
+    let fit: f32 = std.f32.min(500.0 / 1000.0, 300.0 / 800.0)
+    assert view_near(s.view.zoom * fit * 2.0, 1.0)
+}
+
+test "a_failed_original_clears_actual_pending" {
+    let s: State = view_one()
+    s.scale = 2.0
+    s.win = (500.0, 300.0)
+    show_actual(mut s)
+    assert s.actual_pending
+    note_full_size(mut s, 0, .None)
+    assert !s.actual_pending
+    assert view_near(s.view.zoom, 1.0)
+}
+
+test "show_actual_is_viewer_only" {
+    let s: State = view_photos(1)
+    s.scale = 2.0
+    s.win = (500.0, 300.0)
+    show_actual(mut s)
+    assert !s.actual_pending
+    assert view_near(s.view.zoom, 1.0)
+}
+
+test "note_full_size_ignores_a_stale_delivery" {
+    let s: State = view_one()
+    s.scale = 2.0
+    s.win = (500.0, 300.0)
+    note_full_size(mut s, 0, .Some((1000.0, 800.0)))
+    assert !s.actual_pending
+    assert view_near(s.view.zoom, 1.0)
+}
+
+test "note_full_size_for_another_file_is_ignored" {
+    let s: State = view_one()
+    s.scale = 2.0
+    s.win = (500.0, 300.0)
+    s.selected = 1
+    show_actual(mut s)
+    note_full_size(mut s, 0, .Some((1000.0, 800.0)))
+    assert s.actual_pending
+    assert view_near(s.view.zoom, 1.0)
+}
+
+test "note_full_size_without_a_size_clears_the_wait" {
+    let s: State = view_one()
+    s.scale = 2.0
+    s.win = (500.0, 300.0)
+    show_actual(mut s)
+    note_full_size(mut s, 0, .Some((0.0, 0.0)))
+    assert !s.actual_pending
+    assert view_near(s.view.zoom, 1.0)
+}
+
+test "four_rotations_return_the_original_view" {
+    let s: State = view_one()
+    s.view = PhotoView { zoom: 1.5, pan: (5.0, 6.0), quarter_turns: 0 }
+    let start: PhotoView = s.view
+    for _ in 0..4 {
+        turn(mut s, 1)
+    }
+    assert s.view == start
+    turn(mut s, 3)
+    assert s.view.quarter_turns == 3
+}
+
+test "turn_is_viewer_only" {
+    let s: State = view_photos(1)
+    turn(mut s, 1)
+    assert s.view.quarter_turns == 0
+}
+
+test "turn_wraps_either_way" {
+    let s: State = view_one()
+    turn(mut s, -1)
+    assert s.view.quarter_turns == 3
+    turn(mut s, 5)
+    assert s.view.quarter_turns == 0
+}
+
+test "back_returns_to_the_grid" {
+    let s: State = view_one()
+    s.actual_pending = true
+    s.view = PhotoView { zoom: 4.0, pan: (7.0, 8.0), quarter_turns: 1 }
+    leave_viewer(mut s)
+    assert s.screen is Screen.Grid
+    assert !s.actual_pending
+    assert s.view.zoom == 4.0
+    assert s.view.quarter_turns == 1
+}
+
+test "back_is_viewer_only" {
+    let s: State = view_photos(1)
+    s.actual_pending = true
+    leave_viewer(mut s)
+    assert s.screen is Screen.Grid
+    assert s.actual_pending
+}
+
+test "neighbour_skips_folders_and_other_files" {
+    let s: State = view_mixed()
+    assert view_at(neighbour(s, 0, 1)) == 1
+    assert view_at(neighbour(s, 1, 1)) == 3
+    assert view_at(neighbour(s, 3, -1)) == 1
+    assert view_at(neighbour(s, 2, -1)) == 1
+    assert view_at(neighbour(s, 1, -1)) == -1
+}
+
+test "neighbour_stops_at_the_ends" {
+    let s: State = view_mixed()
+    assert view_at(neighbour(s, 3, 1)) == -1
+    assert view_at(neighbour(s, 99, 1)) == -1
+    assert view_at(neighbour(s, 99, -1)) == 3
+    let empty: State = view_photos(0)
+    assert view_at(neighbour(empty, 0, 1)) == -1
+    assert view_at(neighbour(empty, 0, -1)) == -1
+}
