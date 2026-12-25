@@ -1,0 +1,228 @@
+namespace bondcore
+
+/// One pane, written out because `Pane` has no default.
+priv fn pane(x: f32, y: f32, w: f32, h: f32) -> Pane {
+    Pane { x: x, y: y, w: w, h: h }
+}
+
+priv fn pane_close(a: Pane, b: Pane) -> bool {
+    std.f32.abs(a.x - b.x) < 1.0e-5
+        && std.f32.abs(a.y - b.y) < 1.0e-5
+        && std.f32.abs(a.w - b.w) < 1.0e-5
+        && std.f32.abs(a.h - b.h) < 1.0e-5
+}
+
+priv fn panes_close(a: Vec<Pane>, b: Vec<Pane>) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if !pane_close(a[i], b[i]) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn area(p: Pane) -> f32 {
+    p.w * p.h
+}
+
+priv fn mirrored(a: Vec<Pane>) -> Vec<Pane> {
+    let out: Vec<Pane> = Vec.new()
+    for p in a {
+        out.push(pane(1.0 - p.x - p.w, p.y, p.w, p.h))
+    }
+    out
+}
+
+priv fn transposed(a: Vec<Pane>) -> Vec<Pane> {
+    let out: Vec<Pane> = Vec.new()
+    for p in a {
+        out.push(pane(p.y, p.x, p.h, p.w))
+    }
+    out
+}
+
+test "pick_spreads_samples_and_keeps_both_ends" {
+    let spread: [u64; 5] = [0, 2, 5, 7, 9]
+    assert mosaic_pick(10, 5) == spread
+    let short = mosaic_pick(10, 3)
+    assert short[0] == 0u64
+    assert short[short.len() - 1] == 9u64
+}
+
+test "pick_caps_the_count_at_the_length" {
+    let all: [u64; 3] = [0, 1, 2]
+    assert mosaic_pick(3, 7) == all
+    assert mosaic_pick(0, 4).len() == 0
+    assert mosaic_pick(1, 5) == [0u64]
+}
+
+test "seed_is_stable_and_follows_the_path" {
+    assert mosaic_seed("/a/b") == 0x363e289cb38ee0ccu64
+    assert mosaic_seed("/photos/a") == mosaic_seed("/photos/a")
+    assert mosaic_seed("/photos/a") != mosaic_seed("/photos/b")
+}
+
+test "layout_one_sample_fills_the_tile" {
+    let panes = mosaic_layout([1.4], 7)
+    assert panes.len() == 1
+    assert pane_close(panes[0], pane(0.0, 0.0, 1.0, 1.0))
+}
+
+test "layout_two_splits_by_orientation" {
+    let rows = mosaic_layout([2.0, 1.5], 0)
+    assert pane_close(rows[0], pane(0.0, 0.0, 1.0, 0.5))
+    assert pane_close(rows[1], pane(0.0, 0.5, 1.0, 0.5))
+
+    let columns = mosaic_layout([0.7, 0.5], 0)
+    assert pane_close(columns[0], pane(0.0, 0.0, 0.5, 1.0))
+    assert pane_close(columns[1], pane(0.5, 0.0, 0.5, 1.0))
+
+    let mixed_left = mosaic_layout([0.7, 2.0], 0)
+    assert pane_close(mixed_left[0], pane(0.0, 0.0, 0.4, 1.0))
+    assert pane_close(mixed_left[1], pane(0.4, 0.0, 0.6, 1.0))
+
+    let mixed_right = mosaic_layout([0.7, 2.0], 1)
+    assert pane_close(mixed_right[0], pane(0.6, 0.0, 0.4, 1.0))
+    assert pane_close(mixed_right[1], pane(0.0, 0.0, 0.6, 1.0))
+
+    let mixed_flipped = mosaic_layout([2.0, 0.7], 0)
+    assert pane_close(mixed_flipped[0], pane(0.4, 0.0, 0.6, 1.0))
+    assert pane_close(mixed_flipped[1], pane(0.0, 0.0, 0.4, 1.0))
+}
+
+test "layout_three_has_a_hero_in_four_variants" {
+    let variants: Vec<Vec<Pane>> = Vec.new()
+    for seed in 0..4 {
+        variants.push(mosaic_layout([1.0, 1.0, 1.0], seed))
+    }
+    for i in 0..variants.len() {
+        for j in (i + 1)..variants.len() {
+            assert !panes_close(variants[i].clone(), variants[j].clone())
+        }
+    }
+    for variant in variants {
+        assert variant.len() == 3
+        let heroes: u64 = 0
+        let quarters: u64 = 0
+        let covered: f32 = 0.0
+        for p in variant {
+            assert area(p) > 0.0
+            if std.f32.abs(area(p) - 0.5) < 1.0e-5 {
+                heroes = heroes + 1
+            }
+            if std.f32.abs(area(p) - 0.25) < 1.0e-5 {
+                quarters = quarters + 1
+            }
+            covered = covered + area(p)
+        }
+        assert heroes == 1
+        assert quarters == 2
+        assert std.f32.abs(covered - 1.0) < 1.0e-5
+    }
+}
+
+test "layout_four_is_never_a_plain_two_by_two" {
+    let plain: Vec<Pane> = Vec.new()
+    plain.push(pane(0.0, 0.0, 0.5, 0.5))
+    plain.push(pane(0.5, 0.0, 0.5, 0.5))
+    plain.push(pane(0.0, 0.5, 0.5, 0.5))
+    plain.push(pane(0.5, 0.5, 0.5, 0.5))
+
+    let bento: Vec<Pane> = Vec.new()
+    bento.push(pane(0.0, 0.0, 2.0 / 3.0, 2.0 / 3.0))
+    bento.push(pane(2.0 / 3.0, 0.0, 1.0 / 3.0, 2.0 / 3.0))
+    bento.push(pane(0.0, 2.0 / 3.0, 2.0 / 3.0, 1.0 / 3.0))
+    bento.push(pane(2.0 / 3.0, 2.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0))
+
+    let columns: Vec<Pane> = Vec.new()
+    columns.push(pane(0.0, 0.0, 1.0 / 3.0, 1.0))
+    columns.push(pane(1.0 / 3.0, 0.0, 2.0 / 3.0, 1.0 / 3.0))
+    columns.push(pane(1.0 / 3.0, 1.0 / 3.0, 2.0 / 3.0, 1.0 / 3.0))
+    columns.push(pane(1.0 / 3.0, 2.0 / 3.0, 2.0 / 3.0, 1.0 / 3.0))
+
+    assert panes_close(mosaic_layout([1.0, 1.0, 1.0, 1.0], 0), bento)
+    assert panes_close(mosaic_layout([1.0, 1.0, 1.0, 1.0], 1), mirrored(bento.clone()))
+    assert panes_close(mosaic_layout([1.0, 1.0, 1.0, 1.0], 2), columns)
+    assert panes_close(mosaic_layout([1.0, 1.0, 1.0, 1.0], 3), mirrored(columns.clone()))
+
+    for seed in 0..4 {
+        let panes = mosaic_layout([1.0, 1.0, 1.0, 1.0], seed)
+        assert panes.len() == 4
+        let covered: f32 = 0.0
+        for p in panes {
+            assert area(p) > 0.0
+            covered = covered + area(p)
+            assert std.f32.abs(p.w - 0.5) > 1.0e-5 || std.f32.abs(p.h - 0.5) > 1.0e-5
+        }
+        assert std.f32.abs(covered - 1.0) < 1.0e-5
+        assert !panes_close(panes.clone(), plain.clone())
+    }
+}
+
+test "layout_five_covers_the_tile" {
+    let base: Vec<Pane> = Vec.new()
+    base.push(pane(0.0, 0.0, 0.5, 2.0 / 3.0))
+    base.push(pane(0.5, 0.0, 0.5, 1.0 / 3.0))
+    base.push(pane(0.5, 1.0 / 3.0, 0.5, 1.0 / 3.0))
+    base.push(pane(0.0, 2.0 / 3.0, 0.5, 1.0 / 3.0))
+    base.push(pane(0.5, 2.0 / 3.0, 0.5, 1.0 / 3.0))
+    assert panes_close(mosaic_layout([1.0, 1.0, 1.0, 1.0, 1.0], 0), base.clone())
+    assert panes_close(mosaic_layout([1.0, 1.0, 1.0, 1.0, 1.0], 1), mirrored(base.clone()))
+    assert panes_close(mosaic_layout([1.0, 1.0, 1.0, 1.0, 1.0], 2), transposed(base.clone()))
+    assert panes_close(
+        mosaic_layout([1.0, 1.0, 1.0, 1.0, 1.0], 3),
+        transposed(mirrored(base.clone())),
+    )
+
+    for seed in 0..8 {
+        let panes = mosaic_layout([2.0, 0.5, 1.0, 1.5, 0.75], seed)
+        assert panes.len() == 5
+        let covered: f32 = 0.0
+        for p in panes {
+            assert area(p) > 0.0
+            covered = covered + area(p)
+        }
+        assert std.f32.abs(covered - 1.0) < 1.0e-5
+    }
+}
+
+test "panes_never_overlap_and_stay_inside_the_tile" {
+    let aspects: [f32; 5] = [0.5, 2.0, 1.0, 0.75, 1.5]
+    for n in 1..=5 {
+        for seed in 0..8 {
+            let panes = mosaic_layout(aspects[0..n], seed)
+            assert panes.len() == n
+            for p in panes {
+                assert p.x >= -1.0e-6 && p.y >= -1.0e-6
+                assert p.x + p.w <= 1.0 + 1.0e-6
+                assert p.y + p.h <= 1.0 + 1.0e-6
+                assert p.w > 0.0 && p.h > 0.0
+            }
+            for i in 0..panes.len() {
+                for j in (i + 1)..panes.len() {
+                    let a = panes[i]
+                    let b = panes[j]
+                    let overlap_w: f32 = std.f32.min(a.x + a.w, b.x + b.w) - std.f32.max(a.x, b.x)
+                    let overlap_h: f32 = std.f32.min(a.y + a.h, b.y + b.h) - std.f32.max(a.y, b.y)
+                    assert overlap_w <= 1.0e-6 || overlap_h <= 1.0e-6
+                }
+            }
+            let covered: f32 = 0.0
+            for p in panes {
+                covered = covered + area(p)
+            }
+            assert std.f32.abs(covered - 1.0) < 1.0e-5
+        }
+    }
+}
+
+test "nearest_aspect_takes_each_pane" {
+    let panes = mosaic_layout([0.5, 3.0, 1.0], 0)
+    assert panes.len() == 3
+    assert pane_close(panes[0], pane(0.0, 0.0, 0.5, 1.0))
+    assert pane_close(panes[1], pane(0.5, 0.5, 0.5, 0.5))
+    assert pane_close(panes[2], pane(0.5, 0.0, 0.5, 0.5))
+}

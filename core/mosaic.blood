@@ -1,14 +1,215 @@
-/// Folder mosaics, ported from Fondly's `src/mosaic.rs` (without `cover`, `compose`). Stub: the `mosaic` card fills it in.
+/// Folder mosaics, ported from Fondly's `src/mosaic.rs` (without `cover`, `compose`).
 namespace bondcore
 
+/// The most photos one mosaic shows.
+priv const MAX_SAMPLES: u64 = 5
+
+/// FNV-1a 64 over the path's bytes.
 pub fn mosaic_seed(path: str) -> u64 {
-    0u64
+    let hash: u64 = 0xcbf29ce484222325
+    for i in 0..path.len() {
+        hash = std.u64.wrapping_mul(hash ^ std.text.byte(path, i).to_u64(), 0x100000001b3)
+    }
+    hash
 }
 
+/// Indices of `min(len, count)` samples spread over `0..len`, first and last included.
 pub fn mosaic_pick(len: u64, count: u64) -> Vec<u64> {
-    Vec.new()
+    let k: u64 = if len < count { len } else { count }
+    let out: Vec<u64> = Vec.new()
+    if k == 0 {
+        return out
+    }
+    if k == 1 {
+        out.push(0u64)
+        return out
+    }
+    for i in 0..k {
+        out.push((i * (len - 1) * 2 + (k - 1)) / (2 * (k - 1)))
+    }
+    out
 }
 
+/// The pane of each sample. `aspects[i]` is sample `i`'s width over its height.
 pub fn mosaic_layout(aspects: [f32], seed: u64) -> Vec<Pane> {
-    Vec.new()
+    let n: u64 = if aspects.len() < MAX_SAMPLES { aspects.len() } else { MAX_SAMPLES }
+    let values: Vec<f32> = Vec.new()
+    for i in 0..n {
+        let a: f32 = aspects[i]
+        if a > 0.0 {
+            values.push(a)
+        } else {
+            values.push(1.0)
+        }
+    }
+    if n == 0 {
+        let none: Vec<Pane> = Vec.new()
+        return none
+    }
+    if n <= 2 {
+        return mlayout_small(values, seed)
+    }
+    let panes: Vec<Pane> = mlayout_base(n, seed)
+    massign(panes, values)
+}
+
+/// One or two samples: the layout already follows the sample order.
+priv fn mlayout_small(aspects: Vec<f32>, seed: u64) -> Vec<Pane> {
+    let panes: Vec<Pane> = Vec.new()
+    if aspects.len() == 1 {
+        panes.push(Pane { x: 0.0, y: 0.0, w: 1.0, h: 1.0 })
+        return panes
+    }
+    let first: Pane = if aspects[0] >= 1.0 {
+        Pane { x: 0.0, y: 0.0, w: 1.0, h: 0.5 }
+    } else {
+        Pane { x: 0.0, y: 0.0, w: 0.5, h: 1.0 }
+    }
+    let second: Pane = if aspects[1] >= 1.0 {
+        Pane { x: 0.0, y: 0.5, w: 1.0, h: 0.5 }
+    } else {
+        Pane { x: 0.5, y: 0.0, w: 0.5, h: 1.0 }
+    }
+    if (aspects[0] >= 1.0) == (aspects[1] >= 1.0) {
+        panes.push(first)
+        panes.push(second)
+        return panes
+    }
+    // Mixed: the portrait sample takes 0.4 and the landscape sample 0.6.
+    let portrait_on_the_left: bool = seed % 2 == 0
+    let portrait: Pane = if portrait_on_the_left {
+        Pane { x: 0.0, y: 0.0, w: 0.4, h: 1.0 }
+    } else {
+        Pane { x: 0.6, y: 0.0, w: 0.4, h: 1.0 }
+    }
+    let landscape: Pane = if portrait_on_the_left {
+        Pane { x: 0.4, y: 0.0, w: 0.6, h: 1.0 }
+    } else {
+        Pane { x: 0.0, y: 0.0, w: 0.6, h: 1.0 }
+    }
+    if aspects[0] < 1.0 {
+        panes.push(portrait)
+        panes.push(landscape)
+    } else {
+        panes.push(landscape)
+        panes.push(portrait)
+    }
+    panes
+}
+
+/// Three to five samples, in geometry order.
+priv fn mlayout_base(n: u64, seed: u64) -> Vec<Pane> {
+    let v: u64 = seed % 4
+    let panes: Vec<Pane> = match n {
+        3 => mtrio(),
+        4 => if v < 2 { mbento() } else { mcolumns() },
+        5 => mfive(),
+        _ => {
+            let none: Vec<Pane> = Vec.new()
+            none
+        },
+    }
+    if n == 4 {
+        if v % 2 == 1 {
+            mmirror(mut panes)
+        }
+        return panes
+    }
+    if v == 1 || v == 3 {
+        mmirror(mut panes)
+    }
+    if v == 2 || v == 3 {
+        mtranspose(mut panes)
+    }
+    panes
+}
+
+/// A half-width hero and two quarters on its right.
+priv fn mtrio() -> Vec<Pane> {
+    let panes: Vec<Pane> = Vec.new()
+    panes.push(Pane { x: 0.0, y: 0.0, w: 0.5, h: 1.0 })
+    panes.push(Pane { x: 0.5, y: 0.0, w: 0.5, h: 0.5 })
+    panes.push(Pane { x: 0.5, y: 0.5, w: 0.5, h: 0.5 })
+    panes
+}
+
+/// A large two-thirds pane, a third on its right and a third below.
+priv fn mbento() -> Vec<Pane> {
+    let third: f32 = 1.0 / 3.0
+    let two_thirds: f32 = 2.0 / 3.0
+    let panes: Vec<Pane> = Vec.new()
+    panes.push(Pane { x: 0.0, y: 0.0, w: two_thirds, h: two_thirds })
+    panes.push(Pane { x: two_thirds, y: 0.0, w: third, h: two_thirds })
+    panes.push(Pane { x: 0.0, y: two_thirds, w: two_thirds, h: third })
+    panes.push(Pane { x: two_thirds, y: two_thirds, w: third, h: third })
+    panes
+}
+
+/// A third-wide hero and three thirds on its right.
+priv fn mcolumns() -> Vec<Pane> {
+    let third: f32 = 1.0 / 3.0
+    let two_thirds: f32 = 2.0 / 3.0
+    let panes: Vec<Pane> = Vec.new()
+    panes.push(Pane { x: 0.0, y: 0.0, w: third, h: 1.0 })
+    panes.push(Pane { x: third, y: 0.0, w: two_thirds, h: third })
+    panes.push(Pane { x: third, y: third, w: two_thirds, h: third })
+    panes.push(Pane { x: third, y: two_thirds, w: two_thirds, h: third })
+    panes
+}
+
+/// Half-width columns: one two-thirds tall, the rest thirds.
+priv fn mfive() -> Vec<Pane> {
+    let third: f32 = 1.0 / 3.0
+    let two_thirds: f32 = 2.0 / 3.0
+    let panes: Vec<Pane> = Vec.new()
+    panes.push(Pane { x: 0.0, y: 0.0, w: 0.5, h: two_thirds })
+    panes.push(Pane { x: 0.5, y: 0.0, w: 0.5, h: third })
+    panes.push(Pane { x: 0.5, y: third, w: 0.5, h: third })
+    panes.push(Pane { x: 0.0, y: two_thirds, w: 0.5, h: third })
+    panes.push(Pane { x: 0.5, y: two_thirds, w: 0.5, h: third })
+    panes
+}
+
+priv fn mmirror(mut panes: Vec<Pane>) {
+    for i in 0..panes.len() {
+        let p: Pane = panes[i]
+        panes[i] = Pane { x: 1.0 - p.x - p.w, y: p.y, w: p.w, h: p.h }
+    }
+}
+
+priv fn mtranspose(mut panes: Vec<Pane>) {
+    for i in 0..panes.len() {
+        let p: Pane = panes[i]
+        panes[i] = Pane { x: p.y, y: p.x, w: p.h, h: p.w }
+    }
+}
+
+/// Panes in sample order: each pane takes the sample whose `ln(aspect)` is nearest.
+priv fn massign(panes: Vec<Pane>, aspects: Vec<f32>) -> Vec<Pane> {
+    let out: Vec<Pane> = Vec.new()
+    for _ in 0..panes.len() {
+        out.push(panes[0])
+    }
+    let used: Vec<bool> = Vec.new()
+    for _ in 0..aspects.len() {
+        used.push(false)
+    }
+    for i in 0..panes.len() {
+        let pane: Pane = panes[i]
+        let target: f32 = std.f32.ln(pane.w / pane.h)
+        let best: u64 = 0
+        let best_gap: f32 = std.f32.INFINITY
+        for j in 0..aspects.len() {
+            if !used[j] {
+                let gap: f32 = std.f32.abs(std.f32.ln(aspects[j]) - target)
+                if gap < best_gap {
+                    best_gap = gap
+                    best = j
+                }
+            }
+        }
+        used[best] = true
+        out[best] = pane
+    }
+    out
 }
