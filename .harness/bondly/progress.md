@@ -35,6 +35,7 @@ Goal: port all of Fondly to Blood, with zoom that never waits for a thumbnail an
 - Kevin approved the plan as written and chose eco workers for steps 1-4 too (about 22:15, OpenCode).
 - Step 1 is two eco runs: `bootstrap` (scaffold), then `bootstrap-contract` (stubs and fixtures). Briefs: `prompts/bondly-bootstrap.md`, `prompts/bondly-contract.md`.
 - Kevin confirmed the `origin` remote is his and chose push-every-commit: fetch, rebase, rerun the gate, push, never force (23:14).
+- Kevin: product name `bond`, with the blood/bond edge (2026-12-25). Code, directory and repo identifiers keep `bondly` until a rename card; renaming the GitHub repo or the directory needs Kevin's go.
 - Skill admission gate for `.agents/skills/blood-tui` and `AGENTS.md`: PASS. `vetted-skills.md` has no `blood-tui` entry; ranger-blood and bvid carry the same project skill. Value 4, uniqueness 2, score about 6.6 (cost about 152), description opens with its trigger. Not recorded in linux-config: `docs/skill-admissions.md` there is machine-generated and that checkout holds other sessions' uncommitted work.
 
 ## Current State
@@ -86,3 +87,4 @@ Goal: port all of Fondly to Blood, with zoom that never waits for a thumbnail an
 2. Owner: Claude — Action: when `bvid-bump` exits, `git rebase -q main` in the worktree, `git merge --ff-only bondly-bvid-bump`, rerun `scripts/vendor`, `blood check core native app` and `scripts/spike-video` on `main`, push, remove the worktree and branch — Expected: one fast-forward and a green gate — Stop if: the gate misses
 3. Owner: Claude — Action: `scripts/card sorting`, then after it exits `scripts/check core/sorting.blood 4` and `scripts/merge-card sorting core/sorting.blood 4` — Expected: `PASS core/sorting.blood N tests`, N ≥ 4, and a merged card — Stop if: the card fails twice; it then needs the orchestrator
 4. Owner: Claude — Action: after `sorting`, run `copy-format`, then `fs-list` and `state-nav` (the plan's eval set), one at a time with `scripts/check` and `scripts/merge-card` after each — Expected: each card's `PASS FILE N tests` and a merged branch — Stop if: two of the eval set fail their done-check; fix the prompt first
+5. Owner: Kevin — Action: decide whether the rename card may also rename the GitHub repo `Kevin-Mok/bondly` and this directory — Expected: a yes or no; the code namespace `bond` moves in the rename card regardless — Stop if: another session still holds the old paths

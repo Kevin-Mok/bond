@@ -1,24 +1,26 @@
-# bondly
+# bond
 
-![A bondly BC7 spike window: a grid of 600 tiles, each holding a BC7 copy with its whole mip chain](assets/spike-bc7.png)
+![A bond BC7 spike window: 600 tiles, each a BC7 copy with its whole mip chain](assets/spike-bc7.png)
 
-**A photo viewer and folder browser written in [Blood](https://github.com/anomalyco/blood), ported from Fondly — built so zooming never waits for a thumbnail.**
+**A photo viewer written in [Blood](https://github.com/anomalyco/blood). Your files are the closest thing to a life you can browse, and bond keeps that bloodline on screen.**
 
-A large photo library feels slow for one reason: every zoom step asks for a new thumbnail size, so the viewer decodes the same picture again, uploads another texture, and leaves the screen blank until the copy arrives. Folders with thousands of files turn one scroll into a queue of decodes.
+Every photo you keep is a piece of your life parked on a disk you will open twice at most: once to save it, once to look. Fondly got it there. bond is the version that stops making you wait for the look — same family, sharper teeth. It keeps each picture as BC7, a format the GPU reads like blood in a vein: no decode, no re-upload, no blank tile while the machine thinks.
 
-Bondly stores each picture once as BC7, a format the GPU reads directly, at every size a zoom step needs. Zooming then swaps a texture the driver already holds, and never waits for a decode. This repository is the working scaffold for that rewrite: the design and measurements, a typed contract ported from Fondly, a test-first worker pipeline, and the first proofs already committed.
+The name is the relation. Blood is the language; the bond is what you have with the files.
 
-> **Status: spikes, no viewer.** `bc7-spike` passed on 2026-12-25: the encoder reaches 36-37 MP/s on one thread, and 600 tiles drawn from 600 distinct BC7 copies sweep 96 → 1024 pt at a 6.5-7.8 ms p99. `glide-spike` moves tiles between columns next. The viewer itself is built card by card: 22 card stubs wait for their ported Rust tests. Design, measurements and cards are in [plans/bondly.md](plans/bondly.md).
+> **Status: spikes, no viewer.** 2026-12-25: `bc7-spike` go (600 tiles, p99 6.5-7.8 ms, 36-37 MP/s on one thread), `glide-spike` fallback (tiles snap; fades and scaling stay), `video-spike` pass (mpv inside bond's window for 30 s with no blank frame), host patches pass (right/middle buttons, `Xft.dpi` scale, drag out). bvid's `Screen.resize`/`hide`/`show` and `Event.Restart` land in the bump. No viewer yet: 22 card stubs wait for their ported Rust tests. Design and cards: [plans/bondly.md](plans/bondly.md).
+>
+> `bond` is the working name. Code identifiers, this directory, the plan file and the GitHub repository keep `bondly` until the rename card runs.
 
 ## Tech Stack And Why Chosen
 
 | Layer | Evidence in this repo | Why |
 |---|---|---|
 | [Blood](https://github.com/anomalyco/blood) 0.0.22 | `workspace.blood` pins the toolchain; `scripts/vendor` copies the packages into the ignored `pkg/` | A native compiled language whose functions declare file and process effects. The compiler shows which code can touch your disk. |
-| Fondly's Rust source | `core/types.blood` ports `src/types.rs`; every worker card ports the named Rust tests first | A tested behaviour spec already exists. The rewrite keeps Fondly's edge cases instead of inventing a new viewer. |
-| Blood `ui` package | Vendored by `scripts/vendor`; `patches/ui/bc7.patch` carries the one host change BC7 needs | Retained window toolkit over wgpu/Vulkan, with no second runtime to install. Pre-alpha, so the pin and the patch stay small and separate. |
-| BC7 copies on disk | `native/shim.c` encodes with vendored [bc7enc16](native/third_party/bc7enc16) (MIT or public domain); the page layers live in the `pkg/ui` patch | The GPU reads BC7 directly. One upload serves every zoom step, at a quarter of the memory of plain pixels. |
-| C image runs | `native/package.blood` and `scripts/cc` link `libturbojpeg`, `libheif` and `libmpv` | libturbojpeg and libheif beat a video decoder on pictures; mpv owns video playback. |
+| Fondly's Rust source | `core/types.blood` ports `src/types.rs`; every worker card ports the named Rust tests first | The tested behaviour spec this port inherits, so the rewrite keeps the edge cases instead of inventing a new viewer. |
+| Blood `ui` package | Vendored by `scripts/vendor`; `patches/ui/` holds one patch per host change | Retained window toolkit over wgpu/Vulkan, with no second runtime to install. Pre-alpha, so the pin and the patches stay small and separate. |
+| BC7 copies on disk | `native/shim.c` encodes with vendored [bc7enc16](native/third_party/bc7enc16) (MIT or public domain); BC7 page layers live in `patches/ui/bc7.patch` | The GPU reads BC7 directly. One upload serves every zoom step, at a quarter of the memory of plain pixels. |
+| C image runs | `native/package.blood` and `scripts/cc` link `libturbojpeg`, `libheif`, `libmpv` and `X11` | libturbojpeg and libheif beat a video decoder on pictures; mpv owns video playback; X11 owns the child window. |
 | Test-first worker cards | `scripts/card`, `scripts/check`, `scripts/merge-card`, [prompts/bondly-card.md](prompts/bondly-card.md) | Each card ports named Rust tests, sees them fail, then writes the least code that passes. Merging reruns the done-check and the full suite. |
 
 ## The BC7 Spike, In Numbers
@@ -35,6 +37,8 @@ The same BC7 copy drawn at a larger tile size — the GPU picks a coarser mip, s
 
 ![The same BC7 copy drawn at a larger tile size, sharp stripes and clean gaps](assets/spike-bc7-larger.png)
 
+Also proven and recorded in [checks.md](.harness/bondly/checks.md): an mpv child window plays inside bond's window for 30 s with no blank sample, 4 keys reaching the app, the controls bar hiding 2 s into full screen, and GPU 6.3 → 6.8 → 6.3 GiB; right and middle buttons reach the app; `Xft.dpi` 135 reads as 1.40625; an XDND target accepts bond's drag out.
+
 The screenshots come from `scripts/readme-capture`, which opens the spike window on a private Xvfb with software Vulkan, so no desktop window or private data can appear in the shot.
 
 ## What Exists Today
@@ -42,10 +46,10 @@ The screenshots come from `scripts/readme-capture`, which opens the spike window
 - `workspace.blood` with the `bondcore`, `bondnative` and `bondly` packages.
 - `core/types.blood`: `Kind`, `Entry`, `Sort`, `SortKey`, `Screen`, `Prefs`, `Pick`, `Naming`, `Pane`, `Geo`, `Ask`, `Action`, `State`, and the new `Key`, `KeyPress`, `Effect`, `Class`, `Need`, `Look`.
 - `core/state.blood`: the `apply` stub the join step replaces.
-- `native/shim.c`: six C runs; `bond_bc7` is real, the rest are stubs that return an error.
-- `patches/ui/bc7.patch`: BC7 page arrays with a mip chain per layer, 4096 image ids, a half-texel clamp in the shader, and mailbox present with a Fifo fallback.
-- `app/spike_bc7.blood` and `scripts/spike-bc7`; `scripts/fixtures` for synthetic test media.
-- `scripts/vendor`, `cc`, `card`, `check`, `merge-card`, `readme-capture`; the `blood-tui` skill.
+- `native/shim.c`: six C runs; `bond_bc7` is real, plus the X11 child-window helpers the video spike needs.
+- `patches/ui/{bc7,x11-id,buttons,scale,dragout}.patch`: BC7 page layers with mips, the X11 window id, right/middle buttons, `Xft.dpi` scale, XDND drag out.
+- Spikes: `app/spike_{bc7,glide,video,host}.blood` with `scripts/{spike-bc7,spike-glide,spike-video,check-host}`.
+- `scripts/vendor`, `cc`, `card`, `check`, `merge-card`, `fixtures`, `readme-capture`; the `blood-tui` skill.
 - 22 card stubs under `core/` and `app/`, each with an empty `_tests.blood`.
 
 ## Build And Check
@@ -58,7 +62,7 @@ scripts/vendor
 PATH="$HOME/.blood/bin:$PATH" BLOOD_CC="$PWD/scripts/cc" blood check core native app
 ```
 
-`scripts/vendor` takes no options and is safe to rerun: it copies the pinned packages and applies every `patches/ui/*.patch`. `scripts/check FILE MIN` runs `blood check`, lints the file, runs its sibling `_tests.blood`, and prints exactly `PASS FILE N tests`; it exits 0 only when N ≥ MIN:
+`scripts/vendor` takes no options and is safe to rerun: it copies the pinned Blood packages, bvid's player at its pinned commit, and applies every `patches/ui/*.patch`. `scripts/check FILE MIN` runs `blood check`, lints the file, runs its sibling `_tests.blood`, and prints exactly `PASS FILE N tests`; it exits 0 only when N ≥ MIN:
 
 ```sh
 scripts/check core/types.blood 1
@@ -66,13 +70,25 @@ scripts/check core/types.blood 1
 
 `scripts/fixtures [DIR] [--plain]` writes deterministic synthetic media — 312 JPEG, 40 HEIC and 10 short videos — into `DIR` (default `.local/fixtures`), and refuses any path outside this repo. Here the HEIC files carry AV1 in a HEIF container because libheif has no HEVC encoder on this machine; it decodes them, and a machine with the plugin writes real HEVC.
 
-## Run The Spike
+## Run The Proofs
 
 ```sh
 scripts/spike-bc7
 ```
 
-It takes no options. It prints `frames=600 p99_ms=X max_ms=Y mp_per_s=Z`, writes `build/spike-bc7/frames.txt`, and opens the spike window on `DISPLAY` (falling back to Xvfb when `:1` cannot open one).
+No options. It prints `frames=600 p99_ms=X max_ms=Y mp_per_s=Z`, writes `build/spike-bc7/frames.txt`, and opens the spike window on `DISPLAY` (falling back to Xvfb when `:1` cannot open one).
+
+```sh
+scripts/spike-video
+```
+
+No options. It needs a real X server with a window manager (`:1`), runs 30 s of embedded mpv, sends four keys, toggles full screen, and prints `seconds=30 shots=N blank=0 keys=K bars=ok gpu_mb=A/B/C`. It can use about 2 GiB of GPU memory while it runs.
+
+```sh
+scripts/check-host
+```
+
+With no arguments it runs all three host checks on their own `xvfb-run` servers and prints `PASS host buttons`, `PASS host scale`, `PASS host drag`. Pass `buttons`, `scale` or `drag` to run one.
 
 ## Worker Cards
 

@@ -1,6 +1,8 @@
-# Bondly: a Blood port of Fondly where zooming never waits
+# Bond: a Blood port of Fondly where zooming never waits
 
 **Status (2026-12-24): approved by Kevin at about 22:15. Steps run in the order below. No worker card starts before steps 1-4 have passed.**
+
+**Name:** `bond` is the product name (Kevin, 2026-12-25). The directory, package namespace, this plan file, worktree prefixes and the GitHub repository keep `bondly` until a rename card runs.
 
 ## Context
 
