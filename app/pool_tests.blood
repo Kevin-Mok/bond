@@ -1,0 +1,490 @@
+/// The pool's rules from `plans/bondly.md`: the holds per class, the least recently wanted copy
+/// leaving first, one upload per frame even with no budget, and a failed read tried once.
+/// Every test passes a fake `upload` and `release`, so no window or disk is touched.
+namespace bondly
+
+/// A one-copy request for entry 0.
+priv fn one(c: bondcore.Class) -> Vec<bondcore.Need> {
+    let v: Vec<bondcore.Need> = Vec.new()
+    v.push(bondcore.Need { index: 0u64, class: c })
+    v
+}
+
+/// `n` zero bytes, standing in for a level's BC7 blocks.
+priv fn blob(n: u64) -> Vec<u8> {
+    let b: Vec<u8> = Vec.new()
+    for _ in 0..n {
+        b.push(0u8)
+    }
+    b
+}
+
+/// A copy of `key` at `c` holding `n` bytes.
+priv fn ready(key: str, c: bondcore.Class, n: u64) -> PoolReady {
+    PoolReady { key: key.clone(), class: c, w: 128u32, h: 96u32, data: blob(n) }
+}
+
+/// Asks for one copy of `key` and hands its read out, or `.None` when the pool refuses.
+priv fn ask(mut p: Pool, c: bondcore.Class, keys: [str]) -> Option<PoolJob> {
+    p.want(one(c), keys)
+    p.next()
+}
+
+test "new_pool_has_nothing_to_show" {
+    let p = Pool.new()
+    assert p.next().is_none()
+    assert p.image("nothing", 100.0).is_none()
+    assert p.wanted.len() == 0u64
+}
+
+test "want_hands_out_the_most_urgent_copy_first" {
+    let p = Pool.new()
+    let ns: Vec<bondcore.Need> = Vec.new()
+    ns.push(bondcore.Need { index: 0u64, class: .S })
+    ns.push(bondcore.Need { index: 0u64, class: .M })
+    ns.push(bondcore.Need { index: 1u64, class: .S })
+    p.want(ns, ["ka", "kb"])
+    match p.next() {
+        .Some(j) => {
+            assert j.key == "ka"
+            assert j.class == bondcore.Class.S
+        }
+        .None => assert false,
+    }
+    match p.next() {
+        .Some(j) => {
+            assert j.key == "ka"
+            assert j.class == bondcore.Class.M
+        }
+        .None => assert false,
+    }
+    match p.next() {
+        .Some(j) => {
+            assert j.key == "kb"
+            assert j.class == bondcore.Class.S
+        }
+        .None => assert false,
+    }
+    assert p.next().is_none()
+}
+
+test "next_hands_out_each_copy_once" {
+    let p = Pool.new()
+    p.want(one(.S), ["ka"])
+    match p.next() {
+        .Some(j) => assert j.key == "ka",
+        .None => assert false,
+    }
+    assert p.next().is_none()
+}
+
+test "offer_then_pump_puts_the_copy_on_the_gpu" {
+    let p = Pool.new()
+    let job = match ask(mut p, .S, ["ka"]) {
+        .Some(j) => j,
+        .None => {
+            assert false
+            PoolJob { key: "", class: bondcore.Class.S }
+        }
+    }
+    p.offer(ready(job.key, job.class, 600u64))
+    let uploaded: Vec<str> = Vec.new()
+    let total = p.pump(0u64, { r =>
+        uploaded.push(r.key.clone())
+        ui.ImageId { raw: uploaded.len().to_u32() }
+    }, { id =>
+        let _ = id
+    })
+    assert total == 600u64
+    assert uploaded.len() == 1u64
+    assert uploaded[0] == "ka"
+    match p.image("ka", 100.0) {
+        .Some(id) => assert id.raw == 1u32,
+        .None => assert false,
+    }
+}
+
+test "pump_uploads_in_the_order_the_screen_asked" {
+    let p = Pool.new()
+    let ns: Vec<bondcore.Need> = Vec.new()
+    ns.push(bondcore.Need { index: 0u64, class: .M })
+    ns.push(bondcore.Need { index: 1u64, class: .S })
+    p.want(ns, ["ka", "kb"])
+    match p.next() {
+        .Some(j) => p.offer(ready(j.key, j.class, 10u64)),
+        .None => assert false,
+    }
+    match p.next() {
+        .Some(j) => p.offer(ready(j.key, j.class, 10u64)),
+        .None => assert false,
+    }
+    let order: Vec<str> = Vec.new()
+    let _ = p.pump(1_000u64, { r =>
+        order.push(r.key.clone())
+        ui.ImageId { raw: order.len().to_u32() }
+    }, { id =>
+        let _ = id
+    })
+    assert order.len() == 2u64
+    assert order[0] == "ka"
+    assert order[1] == "kb"
+}
+
+test "pump_stops_before_the_budget_but_uploads_one" {
+    let p = Pool.new()
+    let ns: Vec<bondcore.Need> = Vec.new()
+    ns.push(bondcore.Need { index: 0u64, class: .S })
+    ns.push(bondcore.Need { index: 1u64, class: .S })
+    ns.push(bondcore.Need { index: 2u64, class: .S })
+    p.want(ns, ["ka", "kb", "kc"])
+    for _ in 0..3u64 {
+        match p.next() {
+            .Some(j) => p.offer(ready(j.key, j.class, 10u64)),
+            .None => assert false,
+        }
+    }
+    let count: u64 = 0u64
+    let total = p.pump(25u64, { r =>
+        count = count + 1u64
+        ui.ImageId { raw: count.to_u32() }
+    }, { id =>
+        let _ = id
+    })
+    assert total == 20u64
+    assert count == 2u64
+    // The third copy is still ready, and fits once the budget allows it.
+    let again = p.pump(25u64, { r =>
+        count = count + 1u64
+        ui.ImageId { raw: count.to_u32() }
+    }, { id =>
+        let _ = id
+    })
+    assert again == 10u64
+}
+
+test "pump_uploads_one_even_with_no_budget" {
+    let p = Pool.new()
+    let ns: Vec<bondcore.Need> = Vec.new()
+    ns.push(bondcore.Need { index: 0u64, class: .S })
+    ns.push(bondcore.Need { index: 1u64, class: .S })
+    p.want(ns, ["ka", "kb"])
+    for _ in 0..2u64 {
+        match p.next() {
+            .Some(j) => p.offer(ready(j.key, j.class, 12u64)),
+            .None => assert false,
+        }
+    }
+    let count: u64 = 0u64
+    let total = p.pump(0u64, { r =>
+        count = count + 1u64
+        ui.ImageId { raw: count.to_u32() }
+    }, { id =>
+        let _ = id
+    })
+    assert total == 12u64
+    assert count == 1u64
+}
+
+test "image_gives_the_smallest_copy_that_covers_the_size" {
+    let p = Pool.new()
+    let ns: Vec<bondcore.Need> = Vec.new()
+    ns.push(bondcore.Need { index: 0u64, class: .S })
+    ns.push(bondcore.Need { index: 0u64, class: .M })
+    p.want(ns, ["ka"])
+    for _ in 0..2u64 {
+        match p.next() {
+            .Some(j) => p.offer(ready(j.key, j.class, 100u64)),
+            .None => assert false,
+        }
+    }
+    let order: Vec<str> = Vec.new()
+    let _ = p.pump(1_000u64, { r =>
+        order.push(r.key.clone())
+        ui.ImageId { raw: order.len().to_u32() }
+    }, { id =>
+        let _ = id
+    })
+    // S uploaded first, M second.
+    match p.image("ka", 64.0) {
+        .Some(id) => assert id.raw == 1u32,
+        .None => assert false,
+    }
+    match p.image("ka", 200.0) {
+        .Some(id) => assert id.raw == 2u32,
+        .None => assert false,
+    }
+    match p.image("ka", 512.0) {
+        .Some(id) => assert id.raw == 2u32,
+        .None => assert false,
+    }
+}
+
+test "image_falls_back_to_the_largest_copy_held" {
+    let p = Pool.new()
+    match ask(mut p, .M, ["ka"]) {
+        .Some(j) => p.offer(ready(j.key, j.class, 100u64)),
+        .None => assert false,
+    }
+    let _ = p.pump(0u64, { r => ui.ImageId { raw: 7u32 } }, { id =>
+        let _ = id
+    })
+    match p.image("ka", 2000.0) {
+        .Some(id) => assert id.raw == 7u32,
+        .None => assert false,
+    }
+    match p.image("ka", 100.0) {
+        .Some(id) => assert id.raw == 7u32,
+        .None => assert false,
+    }
+}
+
+test "image_ignores_copies_not_on_the_gpu" {
+    let p = Pool.new()
+    p.want(one(.S), ["ka"])
+    assert p.image("ka", 64.0).is_none()
+    match p.next() {
+        .Some(j) => p.offer(ready(j.key, j.class, 100u64)),
+        .None => assert false,
+    }
+    assert p.image("ka", 64.0).is_none()
+}
+
+test "an_unreadable_copy_is_tried_once" {
+    let p = Pool.new()
+    match ask(mut p, .S, ["ka"]) {
+        .Some(j) => p.offer(PoolReady { key: j.key.clone(), class: .S, w: 0u32, h: 0u32, data: Vec.new() }),
+        .None => assert false,
+    }
+    assert p.next().is_none()
+    let count: u64 = 0u64
+    let total = p.pump(0u64, { r =>
+        count = count + 1u64
+        ui.ImageId { raw: count.to_u32() }
+    }, { id =>
+        let _ = id
+    })
+    assert total == 0u64
+    assert count == 0u64
+    // The same key is not tried again...
+    p.want(one(.S), ["ka"])
+    assert p.next().is_none()
+}
+
+test "a_changed_key_is_read_again" {
+    let p = Pool.new()
+    match ask(mut p, .S, ["ka"]) {
+        .Some(j) => p.offer(PoolReady { key: j.key.clone(), class: .S, w: 0u32, h: 0u32, data: Vec.new() }),
+        .None => assert false,
+    }
+    // ...but a new key is a new copy.
+    match ask(mut p, .S, ["kb"]) {
+        .Some(j) => assert j.key == "kb",
+        .None => assert false,
+    }
+}
+
+test "a_stale_offer_is_ignored" {
+    let p = Pool.new()
+    let old = match ask(mut p, .S, ["ka"]) {
+        .Some(j) => j,
+        .None => {
+            assert false
+            PoolJob { key: "", class: bondcore.Class.S }
+        }
+    }
+    match ask(mut p, .S, ["kb"]) {
+        .Some(j) => assert j.key == "kb",
+        .None => assert false,
+    }
+    let count: u64 = 0u64
+    p.offer(ready(old.key, old.class, 100u64))
+    let _ = p.pump(0u64, { r =>
+        count = count + 1u64
+        ui.ImageId { raw: count.to_u32() }
+    }, { id =>
+        let _ = id
+    })
+    // The dropped copy's bytes never reach the GPU.
+    assert count == 0u64
+}
+
+test "a_copy_already_on_the_gpu_is_not_read_again" {
+    let p = Pool.new()
+    match ask(mut p, .S, ["ka"]) {
+        .Some(j) => p.offer(ready(j.key, j.class, 100u64)),
+        .None => assert false,
+    }
+    let _ = p.pump(0u64, { r => ui.ImageId { raw: 3u32 } }, { id =>
+        let _ = id
+    })
+    match p.image("ka", 64.0) {
+        .Some(id) => assert id.raw == 3u32,
+        .None => assert false,
+    }
+    p.want(one(.S), ["ka"])
+    assert p.next().is_none()
+}
+
+test "the_original_is_never_read_from_disk" {
+    let p = Pool.new()
+    p.want(one(.Full), ["ka"])
+    assert p.next().is_none()
+    let count: u64 = 0u64
+    let total = p.pump(0u64, { r =>
+        count = count + 1u64
+        ui.ImageId { raw: count.to_u32() }
+    }, { id =>
+        let _ = id
+    })
+    assert total == 0u64
+    assert count == 0u64
+}
+
+test "want_keeps_a_ready_copy" {
+    let p = Pool.new()
+    match ask(mut p, .S, ["ka"]) {
+        .Some(j) => p.offer(ready(j.key, j.class, 100u64)),
+        .None => assert false,
+    }
+    // Another frame asks for the same copy before it was uploaded.
+    p.want(one(.S), ["ka"])
+    let count: u64 = 0u64
+    let total = p.pump(0u64, { r =>
+        count = count + 1u64
+        ui.ImageId { raw: count.to_u32() }
+    }, { id =>
+        let _ = id
+    })
+    assert total == 100u64
+    assert count == 1u64
+}
+
+test "want_skips_needs_that_have_no_key" {
+    let p = Pool.new()
+    let ns: Vec<bondcore.Need> = Vec.new()
+    ns.push(bondcore.Need { index: 1u64, class: .S })
+    p.want(ns, ["only"])
+    assert p.wanted.len() == 0u64
+    assert p.next().is_none()
+}
+
+/// Loads `n` copies of one class, one at a time, and returns the ids the fake upload handed out.
+priv fn fill(mut p: Pool, c: bondcore.Class, n: u64, mut id: u32) -> Vec<u32> {
+    let ids: Vec<u32> = Vec.new()
+    for i in 0..n {
+        match ask(mut p, c, ["k$i"]) {
+            .Some(j) => p.offer(ready(j.key, j.class, 100u64)),
+            .None => assert false,
+        }
+        let _ = p.pump(0u64, { r =>
+            id = id + 1u32
+            ui.ImageId { raw: id }
+        }, { released =>
+            let _ = released
+        })
+        ids.push(id)
+    }
+    ids
+}
+
+test "the_s_page_holds_8192_copies" {
+    let p = Pool.new()
+    let id: u32 = 0u32
+    let _ = fill(mut p, .S, 8192u64, mut id)
+    assert p.wanted.len() == 1u64
+    // A 8,193rd copy needs room: the oldest copy, not needed now, leaves.
+    let released: Vec<u32> = Vec.new()
+    match ask(mut p, .S, ["k8192"]) {
+        .Some(j) => p.offer(ready(j.key, j.class, 100u64)),
+        .None => assert false,
+    }
+    let total = p.pump(0u64, { r => ui.ImageId { raw: 9001u32 } }, { old =>
+        released.push(old.raw)
+    })
+    assert total == 100u64
+    assert released.len() == 1u64
+    assert released[0] == 1u32
+    match p.image("k8192", 64.0) {
+        .Some(img) => assert img.raw == 9001u32,
+        .None => assert false,
+    }
+    assert p.image("k0", 64.0).is_none()
+}
+
+test "the_m_page_holds_576_copies" {
+    let p = Pool.new()
+    let id: u32 = 0u32
+    let _ = fill(mut p, .M, 576u64, mut id)
+    let released: Vec<u32> = Vec.new()
+    match ask(mut p, .M, ["k576"]) {
+        .Some(j) => p.offer(ready(j.key, j.class, 100u64)),
+        .None => assert false,
+    }
+    let total = p.pump(0u64, { r => ui.ImageId { raw: 9001u32 } }, { old =>
+        released.push(old.raw)
+    })
+    assert total == 100u64
+    assert released.len() == 1u64
+    match p.image("k576", 400.0) {
+        .Some(img) => assert img.raw == 9001u32,
+        .None => assert false,
+    }
+}
+
+test "the_k1_page_holds_64_copies" {
+    let p = Pool.new()
+    let id: u32 = 0u32
+    let _ = fill(mut p, .K1, 64u64, mut id)
+    let released: Vec<u32> = Vec.new()
+    match ask(mut p, .K1, ["k64"]) {
+        .Some(j) => p.offer(ready(j.key, j.class, 100u64)),
+        .None => assert false,
+    }
+    let total = p.pump(0u64, { r => ui.ImageId { raw: 9001u32 } }, { old =>
+        released.push(old.raw)
+    })
+    assert total == 100u64
+    assert released.len() == 1u64
+}
+
+test "the_k2_page_holds_12_copies" {
+    let p = Pool.new()
+    let id: u32 = 0u32
+    let _ = fill(mut p, .K2, 12u64, mut id)
+    let released: Vec<u32> = Vec.new()
+    match ask(mut p, .K2, ["k12"]) {
+        .Some(j) => p.offer(ready(j.key, j.class, 100u64)),
+        .None => assert false,
+    }
+    let total = p.pump(0u64, { r => ui.ImageId { raw: 9001u32 } }, { old =>
+        released.push(old.raw)
+    })
+    assert total == 100u64
+    assert released.len() == 1u64
+    assert released[0] == 1u32
+}
+
+test "all_needed_copies_of_a_full_page_are_not_uploaded" {
+    let p = Pool.new()
+    let id: u32 = 0u32
+    let _ = fill(mut p, .K2, 12u64, mut id)
+    // Thirteen copies are needed, more than the page holds, so nothing leaves.
+    let ns: Vec<bondcore.Need> = Vec.new()
+    let keys: Vec<str> = Vec.new()
+    for i in 0..13u64 {
+        ns.push(bondcore.Need { index: i, class: .K2 })
+        keys.push("k$i")
+    }
+    p.want(ns, keys.view_of())
+    match p.next() {
+        .Some(j) => p.offer(ready(j.key, j.class, 100u64)),
+        .None => assert false,
+    }
+    let released: Vec<u32> = Vec.new()
+    let total = p.pump(0u64, { r => ui.ImageId { raw: 9001u32 } }, { old =>
+        released.push(old.raw)
+    })
+    assert total == 0u64
+    assert released.len() == 0u64
+    assert p.image("k12", 1000.0).is_none()
+}

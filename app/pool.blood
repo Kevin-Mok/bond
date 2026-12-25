@@ -1,33 +1,281 @@
-/// Keeping copies on the GPU, after `ranger-blood/app/gui/images.blood`. Stub: the `pool` card fills it in.
+/// Keeping copies on the GPU, after `ranger-blood/app/gui/images.blood`. The pool never reads
+/// files: a loader reads what `next` asks for and calls `offer`; `pump` uploads what is ready.
+///
+/// The GPU page's holds are the Design table's "Holds" column. When a page is full, the least
+/// recently wanted copy that the screen no longer needs leaves first; if every copy on that page
+/// is needed, the upload waits for another frame. An unreadable copy is tried once and then stays
+/// failed until its key changes, which is a new slot.
 namespace bondly
 
-/// Copies held for one window. The `pool` card fills it in.
-pub struct Pool {}
+/// The S page's 8,192 layers.
+const HOLD_S: u64 = 8192u64
+/// The M page's 576 layers.
+const HOLD_M: u64 = 576u64
+/// The K1 page's 64 layers.
+const HOLD_K1: u64 = 64u64
+/// The K2 page's 12 layers.
+const HOLD_K2: u64 = 12u64
 
-/// One copy to read from disk. The `pool` card fills it in.
-pub struct PoolJob {}
+/// One wanted copy, held on the GPU or on its way there. `clock` is the frame it was last asked
+/// for: the smallest clock leaves first when a page is full.
+priv struct Slot {
+    priv key: str,
+    priv class: bondcore.Class,
+    /// The loader is reading this one now; it is not handed out twice.
+    priv handed: bool,
+    /// The read failed once. It stays failed until the key changes, which is a new slot.
+    priv failed: bool,
+    /// The level's pixel size, kept with the bytes waiting for `pump`.
+    priv rw: u32,
+    priv rh: u32,
+    /// The bytes read from disk, waiting for `pump`.
+    priv ready: Vec<u8>,
+    priv img: ui.ImageId,
+    priv clock: u64,
+}
 
-/// One copy ready to upload. The `pool` card fills it in.
-pub struct PoolReady {}
+/// Copies held for one window.
+pub struct Pool {
+    priv slots: Vec<Slot>,
+    /// The slot of each wanted copy, most urgent first.
+    priv wanted: Vec<u64>,
+    priv clock: u64,
+}
+
+/// One copy to read from disk.
+pub struct PoolJob { key: str, class: bondcore.Class }
+
+/// One copy ready to upload: the level's pixel size and its BC7 blocks.
+pub struct PoolReady { key: str, class: bondcore.Class, w: u32, h: u32, data: Vec<u8> }
 
 pub fn Pool.new() -> Pool {
-    Pool {}
+    Pool { slots: Vec.new(), wanted: Vec.new(), clock: 0u64 }
 }
 
-pub fn Pool.want(mut p: Pool, needs: Vec<bondcore.Need>, keys: [str]) {
+/// The layers one class's pages hold. The original is never a copy on disk, so it holds none.
+priv fn hold(c: bondcore.Class) -> u64 {
+    match c {
+        .S => HOLD_S,
+        .M => HOLD_M,
+        .K1 => HOLD_K1,
+        .K2 => HOLD_K2,
+        .Full => 0u64,
+    }
 }
 
-pub fn Pool.next(mut p: Pool) -> Option<PoolJob> {
+/// The slot holding this copy, if any.
+priv fn slot_of(p: Pool, key: str, c: bondcore.Class) -> Option<u64> {
+    for i in 0..p.slots.len() {
+        if p.slots[i].key == key && p.slots[i].class == c {
+            return .Some(i)
+        }
+    }
     .None
 }
 
+/// Whether slot `i` is in this frame's request.
+priv fn listed(wanted: [u64], i: u64) -> bool {
+    for w in wanted {
+        if w == i {
+            return true
+        }
+    }
+    false
+}
+
+/// Asks for these copies, most urgent first. Replaces the previous list. Copies still asked for
+/// keep their read and its place; copies dropped from the list give their bytes back.
+pub fn Pool.want(mut p: Pool, needs: Vec<bondcore.Need>, keys: [str]) {
+    let list: Vec<u64> = Vec.new()
+    for n in needs {
+        if n.index >= keys.len() {
+            continue
+        }
+        p.clock = p.clock + 1u64
+        let at: u64 = match slot_of(p, keys[n.index], n.class) {
+            .Some(i) => i,
+            .None => {
+                p.slots.push(Slot {
+                    key: keys[n.index].clone(),
+                    class: n.class,
+                    handed: false,
+                    failed: false,
+                    rw: 0u32,
+                    rh: 0u32,
+                    ready: Vec.new(),
+                    img: ui.ImageId.none(),
+                    clock: p.clock,
+                })
+                p.slots.len() - 1u64
+            }
+        }
+        p.slots[at].clock = p.clock
+        list.push(at)
+    }
+    for i in 0..p.slots.len() {
+        if !listed(list.view_of(), i) {
+            p.slots[i].handed = false
+            p.slots[i].ready = Vec.new()
+        }
+    }
+    p.wanted = list
+}
+
+/// The next copy to read, most urgent first. Skips copies already held, reading, ready, failed,
+/// and the original, which is never on disk.
+pub fn Pool.next(mut p: Pool) -> Option<PoolJob> {
+    for i in 0..p.wanted.len() {
+        let at: u64 = p.wanted[i]
+        let c: bondcore.Class = p.slots[at].class
+        if c == bondcore.Class.Full {
+            continue
+        }
+        if p.slots[at].handed || p.slots[at].failed {
+            continue
+        }
+        if p.slots[at].ready.len() > 0u64 {
+            continue
+        }
+        if !p.slots[at].img.is_none() {
+            continue
+        }
+        p.slots[at].handed = true
+        return .Some(PoolJob { key: p.slots[at].key.clone(), class: c })
+    }
+    .None
+}
+
+/// Gives back a read from `next`. Empty data means the copy was unreadable: it is tried once and
+/// then failed. A copy no longer wanted, or already uploaded, is dropped.
 pub fn Pool.offer(mut p: Pool, r: PoolReady) {
+    let at: u64 = match slot_of(p, r.key, r.class) {
+        .Some(i) => i,
+        .None => return,
+    }
+    if !p.slots[at].handed {
+        return
+    }
+    if !p.slots[at].img.is_none() {
+        return
+    }
+    if p.slots[at].ready.len() > 0u64 {
+        return
+    }
+    p.slots[at].handed = false
+    if r.data.len() == 0u64 || r.w == 0u32 || r.h == 0u32 {
+        p.slots[at].failed = true
+        return
+    }
+    p.slots[at].rw = r.w
+    p.slots[at].rh = r.h
+    p.slots[at].ready = r.data.clone()
 }
 
+/// Uploaded images on this class's pages.
+priv fn used(p: Pool, c: bondcore.Class) -> u64 {
+    let n: u64 = 0u64
+    for i in 0..p.slots.len() {
+        if p.slots[i].class == c && !p.slots[i].img.is_none() {
+            n = n + 1u64
+        }
+    }
+    n
+}
+
+/// The least recently wanted image on this class's pages that this frame does not need.
+priv fn oldest_unwanted(p: Pool, c: bondcore.Class) -> Option<u64> {
+    let best: Option<u64> = .None
+    for i in 0..p.slots.len() {
+        if p.slots[i].class != c || p.slots[i].img.is_none() {
+            continue
+        }
+        if listed(p.wanted.view_of(), i) {
+            continue
+        }
+        match best {
+            .None => best = .Some(i),
+            .Some(b) => if p.slots[i].clock < p.slots[b].clock { best = .Some(i) },
+        }
+    }
+    best
+}
+
+/// Uploads ready copies in want order, up to `budget` bytes. One copy always goes, even with no
+/// budget, so the screen never stalls. A full page first releases its least recently wanted
+/// unwanted copy; when every copy on it is needed, that upload waits. Returns the bytes uploaded.
 pub fn Pool.pump(mut p: Pool, budget: u64, upload: PoolReady -> ui.ImageId, release: ui.ImageId -> ()) -> u64 {
-    0u64
+    let done: u64 = 0u64
+    let total: u64 = 0u64
+    for i in 0..p.wanted.len() {
+        let at: u64 = p.wanted[i]
+        let bytes: u64 = p.slots[at].ready.len()
+        if bytes == 0u64 {
+            continue
+        }
+        if done > 0u64 && total + bytes > budget {
+            break
+        }
+        let c: bondcore.Class = p.slots[at].class
+        if hold(c) == 0u64 {
+            continue
+        }
+        let room: bool = true
+        let more: bool = true
+        while more {
+            if used(p, c) < hold(c) {
+                more = false
+            } else {
+                match oldest_unwanted(p, c) {
+                    .Some(v) => {
+                        let old: ui.ImageId = p.slots[v].img
+                        release(old)
+                        p.slots[v].img = ui.ImageId.none()
+                    }
+                    .None => {
+                        room = false
+                        more = false
+                    }
+                }
+            }
+        }
+        if !room {
+            continue
+        }
+        let key: str = p.slots[at].key.clone()
+        let w: u32 = p.slots[at].rw
+        let h: u32 = p.slots[at].rh
+        let data: Vec<u8> = std.mem.replace(mut p.slots[at].ready, Vec.new())
+        let ready = PoolReady { key, class: c, w, h, data }
+        let id: ui.ImageId = upload(ready)
+        if id.is_none() {
+            // The host had no layer to give: keep the bytes for the next frame.
+            p.slots[at].ready = ready.data
+            continue
+        }
+        p.slots[at].img = id
+        done = done + 1u64
+        total = total + bytes
+    }
+    total
 }
 
+/// The copy to show for `key` at `px` across: the smallest held class that covers it, else the
+/// largest held, from `bondcore.best`. `.None` until one of them is on the GPU.
 pub fn Pool.image(p: Pool, key: str, px: f32) -> Option<ui.ImageId> {
+    let have: Vec<bondcore.Class> = Vec.new()
+    for i in 0..p.slots.len() {
+        if p.slots[i].key == key && !p.slots[i].img.is_none() {
+            have.push(p.slots[i].class)
+        }
+    }
+    let pick: bondcore.Class = match bondcore.best(have.view_of(), px) {
+        .Some(c) => c,
+        .None => return .None,
+    }
+    for i in 0..p.slots.len() {
+        if p.slots[i].key == key && p.slots[i].class == pick && !p.slots[i].img.is_none() {
+            return .Some(p.slots[i].img)
+        }
+    }
     .None
 }
