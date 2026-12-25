@@ -36,7 +36,7 @@ Goal: port all of Fondly to Blood, with zoom that never waits for a thumbnail an
 - Skill admission gate for `.agents/skills/blood-tui` and `AGENTS.md`: PASS. `vetted-skills.md` has no `blood-tui` entry; ranger-blood and bvid carry the same project skill. Value 4, uniqueness 2, score about 6.6 (cost about 152), description opens with its trigger. Not recorded in linux-config: `docs/skill-admissions.md` there is machine-generated and that checkout holds other sessions' uncommitted work.
 
 ## Current State
-- `/home/kevin/coding/bondly`, branch `main`, no remote. It holds the plan, the card prompt, two bootstrap briefs, this file and `checks.md`. No code yet.
+- `/home/kevin/coding/bondly`, branch `main`, no remote. It holds the scaffold from run 1 (`843e297`: workspace, scripts, `core/types.blood`), the plan, the prompts, this file and `checks.md`. No stubs, fixtures or app yet.
 - Kevin declined the approval prompt at about 21:30 on 2026-12-24, asked for a handoff, then approved the plan here at about 22:15.
 - `/mnt/usb-8tb/thumbnails` exists and is empty.
 - Environment checked at 22:12: `blood 0.0.22` in `~/.blood/bin` (not on PATH), ranger-blood `.ref/blood` at v0.0.22, Fondly `3058858`, `opendesign/deepseek-v4.1-flash-eco` in `opencode models`, `handoff-sa` on PATH.
@@ -45,6 +45,7 @@ Goal: port all of Fondly to Blood, with zoom that never waits for a thumbnail an
 ## Evidence and Failed Attempts
 - DC1 — met — `git ls-files --error-unmatch plans/bondly.md prompts/bondly-card.md` → both listed — commit `30051ff`
 - DC2 — met — Kevin chose "Approved, start now" and "Eco worker, one at a time" in the approval question, about 22:15 — commit that adds `prompts/bondly-bootstrap.md`
+- Step 1 run 1 `bootstrap` — PASS — one attempt. The orchestrator reran the gate at 22:52: `scripts/vendor` exit 0; `PATH="$HOME/.blood/bin:$PATH" BLOOD_CC="$PWD/scripts/cc" blood check` exit 0, `ok: check`; `scripts/check core/types.blood 1` exit 0, `PASS core/types.blood 1 tests`; `scripts/card nosuchcard` exit 2. `git show --stat HEAD`: 28 files, 974 insertions, nothing outside the brief plus three files the gate needs (`core/types_tests.blood`, `native/shim.blood`, `app/main.blood`). Contract types checked against `types.rs`: `Kind`, `Screen`, `SortKey`, `Sort`, `Action`, `NewKind` and the four `Sort` functions match — commit `843e297`; log `~/.local/state/handoff-sa/bondly-bootstrap-20261224T224225.log`
 - DC3 — open — not run — plan, "Orchestrator steps" 3
 - DC4 — open — no cards launched — plan, "Worker cards"
 - DC5 — open — no code — plan, "Verification" 4
@@ -62,6 +63,6 @@ Goal: port all of Fondly to Blood, with zoom that never waits for a thumbnail an
 - For DC6 only: bvid's quit bug, owned by session `bvid-video-player-terminal`.
 
 ## Ordered Next Actions
-1. Owner: Claude — Action: `cd /home/kevin/coding/bondly && handoff-sa plans/bondly.md bootstrap` — Expected: worker exits 0 with one commit `chore: scaffold the bondly workspace and scripts`; rerun of the `prompts/bondly-bootstrap.md` step 8 gate exits 0 — Stop if: the worker fails twice, or its diff touches files outside its list
-2. Owner: Claude — Action: `cd /home/kevin/coding/bondly && handoff-sa plans/bondly.md bootstrap-contract` — Expected: the `prompts/bondly-contract.md` step 8 gate passes on `main` — Stop if: action 1's gate is not green on `main`
-3. Owner: Claude — Action: start plan step 2 `bvid-contract` with its own brief — Expected: bvid answers on `Screen.resize` and `Screen.hide` — Stop if: both bootstrap gates are not green
+1. Owner: Claude — Action: `cd /home/kevin/coding/bondly && handoff-sa plans/bondly.md bootstrap-contract` — Expected: worker exits 0 with one commit `feat(core,native): add contract stubs and fixtures`; rerun of the `prompts/bondly-contract.md` step 8 gate passes on `main` — Stop if: the worker fails twice, or its diff touches files outside its list
+2. Owner: Claude — Action: tick Progress item 1 in `plans/bondly.md` and commit it with `.harness/bondly/progress.md` — Expected: one commit, then a clean `git status --short` — Stop if: action 1's gate is not green on `main`
+3. Owner: Claude — Action: write the briefs for the three spikes of plan step 3 under `prompts/` — Expected: each spike has owned files, a measured gate and a commit subject — Stop if: a gate cannot be measured by a script
