@@ -46,6 +46,8 @@ Goal: port all of Fondly to Blood, with zoom that never waits for a thumbnail an
 - Incident 1, 22:15 to 22:22: another session wrote the scaffold, `core/types.blood` and all 22 stubs in this checkout, uncommitted. Kevin stopped it and chose eco for every step. By 22:40 every file was gone, `.ref` included. Lesson: `tasks/lessons.md`.
 - Incident 2, 22:55 and 23:04: another session added a README commit `85ab33d` and the `origin` remote, then pushed `85ab33d`. Kevin confirmed both his, writing here on purpose. The eco runners never pushed.
 
+- README rewritten on 2026-12-25 with two real spike screenshots; `scripts/readme-capture` reproduces them on a private Xvfb.
+
 ## Evidence and Failed Attempts
 - DC1 — met — `git ls-files --error-unmatch plans/bondly.md prompts/bondly-card.md` → both listed — commit `30051ff`
 - DC2 — met — Kevin chose "Approved, start now" and "Eco worker, one at a time" in the approval question, about 22:15 — commit `562f306`

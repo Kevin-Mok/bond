@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# readme-capture: capture a real screenshot of the BC7 spike window for README images.
+#
+# usage: scripts/readme-capture [--live|--xvfb] [--after SECONDS] [--out FILE]
+#   --live   capture on $DISPLAY (default :1); the desktop is behind the window, so crop to it
+#   --xvfb   capture on a private Xvfb with lavapipe: no other window can appear in the shot (default)
+#   --after  seconds into the live sweep before the capture (default 0.8)
+#   --out    output PNG (default assets/spike-bc7.png)
+#
+# Prints one line: captured OUT WIDTHxHEIGHT mean=MEAN. The window paints real BC7 mips; no mockup.
+set -euo pipefail
+mode=xvfb after=0.8 out=assets/spike-bc7.png
+case "${1:-}" in -h|--help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --live) mode=live; shift ;;
+    --xvfb) mode=xvfb; shift ;;
+    --after) [ $# -ge 2 ] || { echo "error: --after needs a value" >&2; exit 2; }; after=$2; shift 2 ;;
+    --out) [ $# -ge 2 ] || { echo "error: --out needs a value" >&2; exit 2; }; out=$2; shift 2 ;;
+    *) echo "error: unknown option $1" >&2; exit 2 ;;
+  esac
+done
+[ "$mode" = live ] || [ "$mode" = xvfb ] || { echo "error: bad mode $mode" >&2; exit 2; }
+cd "$(dirname "$0")/.."
+export PATH="$HOME/.blood/bin:$PATH" BLOOD_CC="${BLOOD_CC:-$PWD/scripts/cc}"
+work=build/readme-capture
+mkdir -p "$work" "$(dirname "$out")"
+blood build bondly.spike_bc7.main -o "$work/spike-bc7" >/dev/null
+app='' xvfb=''
+cleanup() {
+  [ -n "$app" ] && kill "$app" 2>/dev/null || true
+  [ -n "$xvfb" ] && kill "$xvfb" 2>/dev/null || true
+}
+trap cleanup EXIT
+if [ "$mode" = xvfb ]; then
+  display=:99
+  Xvfb :99 -screen 0 2048x1152x24 >/dev/null 2>&1 &
+  xvfb=$!
+  sleep 0.7
+  # Force the software Vulkan so the capture never contends with the real GPU or desktop.
+  export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json
+else
+  display=${DISPLAY:-:1}
+fi
+DISPLAY=$display "$work/spike-bc7" >"$work/app.log" 2>&1 &
+app=$!
+wid=''
+for _ in $(seq 1 150); do
+  wid=$(DISPLAY=$display xdotool search --name "bondly bc7 spike" 2>/dev/null | head -1 || true)
+  [ -n "$wid" ] && break
+  sleep 0.1
+done
+[ -n "$wid" ] || { echo "error: the spike window did not appear" >&2; tail -5 "$work/app.log" >&2; exit 1; }
+DISPLAY=$display xdotool windowraise "$wid" >/dev/null 2>&1 || true
+sleep "$after"
+DISPLAY=$display import -window "$wid" "$work/raw.png" 2>/dev/null || DISPLAY=$display import -window root "$work/raw.png"
+mean=$(convert "$work/raw.png" -format '%[fx:mean]' info: 2>/dev/null || echo 0)
+if awk -v m="$mean" 'BEGIN { exit !(m < 0.01) }'; then
+  # A Vulkan swapchain's pixels are not in the window's X pixmap; take the root and crop to the window.
+  geom=$(DISPLAY=$display xwininfo -id "$wid" 2>/dev/null || true)
+  wx=$(sed -n 's/^  Absolute upper-left X:  //p' <<<"$geom")
+  wy=$(sed -n 's/^  Absolute upper-left Y:  //p' <<<"$geom")
+  ww=$(sed -n 's/^  Width: //p' <<<"$geom")
+  wh=$(sed -n 's/^  Height: //p' <<<"$geom")
+  [ -n "$ww" ] && [ -n "$wh" ] || { echo "error: no window geometry from xwininfo" >&2; exit 1; }
+  DISPLAY=$display import -window root "$work/raw.png"
+  convert "$work/raw.png" -crop "${ww}x${wh}+${wx:-0}+${wy:-0}" +repage "$work/raw.png"
+fi
+convert "$work/raw.png" -resize '1600x>' "$out"
+printf 'captured %s %s mean=%s\n' "$out" "$(identify -format '%wx%h' "$out")" "$(convert "$out" -format '%[fx:mean]' info:)"
