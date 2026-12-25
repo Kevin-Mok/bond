@@ -1,0 +1,165 @@
+namespace bondcore
+
+/// The chain as `1x1,2x1,...`, so one assert reads every level and its order.
+priv fn shapes(v: Vec<Level>) -> str {
+    let out: str = ""
+    for lv in v {
+        if out.len > 0 {
+            out.push(",")
+        }
+        out.push("${lv.w}x${lv.h}")
+    }
+    out
+}
+
+/// Header bytes with any field broken, for the rejection cases.
+priv fn raw_header(
+    magic: [u8], version: u32, date: i64, size: u64, width: u32, height: u32,
+    first_edge: u32, last_edge: u32, flags: u32,
+) -> Vec<u8> {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    b.push_bytes(magic)
+    b.push_u32_le(version)
+    b.push_u64_le(date.to_u64())
+    b.push_u64_le(size)
+    b.push_u32_le(width)
+    b.push_u32_le(height)
+    b.push_u32_le(first_edge)
+    b.push_u32_le(last_edge)
+    b.push_u32_le(flags)
+    b.resize(64u64, 0u8)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// The 3:2 photo used by most tests: the largest level is 2048x1365.
+priv fn photo(date: i64, size: u64, provisional: bool) -> CopyHeader {
+    CopyHeader {
+        date: date,
+        size: size,
+        width: 2048,
+        height: 1365,
+        first_edge: 1,
+        last_edge: 2048,
+        provisional: provisional,
+    }
+}
+
+test "header_is_64_bytes_little_endian" {
+    let h: CopyHeader = photo(1_766_000_000_000_000_000, 4_000_000, false)
+    let b: Vec<u8> = write_header(h)
+    assert b.len() == 64
+    assert std.bytes.eq(b[0..4], b"BNDC")
+    assert std.bytes.load_u32_le(b, 4) == 1u32
+    assert std.bytes.load_i64_le(b, 8) == h.date
+    assert std.bytes.load_u64_le(b, 16) == h.size
+    assert std.bytes.load_u32_le(b, 24) == 2048u32
+    assert std.bytes.load_u32_le(b, 28) == 1365u32
+    assert std.bytes.load_u32_le(b, 32) == 1u32
+    assert std.bytes.load_u32_le(b, 36) == 2048u32
+    assert std.bytes.load_u32_le(b, 40) == 0u32
+    for i in 44..64 {
+        assert b[i] == 0u8
+    }
+}
+
+test "header_round_trips" {
+    let h: CopyHeader = photo(1_700_000_000_123_456_789, 9_876_543, true)
+    assert read_header(write_header(h)) == .Some(h)
+}
+
+test "header_marks_provisional_in_bit_zero" {
+    let h: CopyHeader = photo(1, 1, true)
+    assert std.bytes.load_u32_le(write_header(h), 40) == 1u32
+    // Other flag bits never mean provisional.
+    let flags_two: Vec<u8> = raw_header(b"BNDC", 1, 1, 1, 2048, 1365, 1, 2048, 2)
+    assert read_header(flags_two) == .Some(photo(1, 1, false))
+    let flags_one: Vec<u8> = raw_header(b"BNDC", 1, 1, 1, 2048, 1365, 1, 2048, 1)
+    assert read_header(flags_one) == .Some(photo(1, 1, true))
+}
+
+test "header_rejects_bad_magic" {
+    let b: Vec<u8> = raw_header(b"BNDX", 1, 1, 1, 2048, 1365, 1, 2048, 0)
+    assert read_header(b).is_none()
+}
+
+test "header_rejects_wrong_version" {
+    let b: Vec<u8> = raw_header(b"BNDC", 2, 1, 1, 2048, 1365, 1, 2048, 0)
+    assert read_header(b).is_none()
+}
+
+test "header_rejects_zero_size" {
+    let b: Vec<u8> = raw_header(b"BNDC", 1, 1, 0, 2048, 1365, 1, 2048, 0)
+    assert read_header(b).is_none()
+    // A short buffer is no header either.
+    assert read_header(b[0..40]).is_none()
+}
+
+test "header_rejects_edge_above_2048" {
+    let b: Vec<u8> = raw_header(b"BNDC", 1, 1, 1, 2048, 1365, 1, 4096, 0)
+    assert read_header(b).is_none()
+    let c: Vec<u8> = raw_header(b"BNDC", 1, 1, 1, 2048, 1365, 4096, 2048, 0)
+    assert read_header(c).is_none()
+}
+
+test "fit_never_enlarges" {
+    assert fit(3000, 2000, 2048) == (2048u32, 1365u32)
+    // The other way round keeps the same shape.
+    assert fit(2000, 3000, 2048) == (1365u32, 2048u32)
+    // A picture smaller than the edge keeps its own size.
+    assert fit(100, 100, 512) == (100u32, 100u32)
+    assert fit(1, 1, 512) == (1u32, 1u32)
+    assert fit(5000, 20, 512) == (512u32, 2u32)
+    assert fit(5000, 20, 4) == (4u32, 1u32)
+}
+
+test "level_bytes_counts_4_by_4_blocks" {
+    assert level_bytes(1, 1) == 16u64
+    assert level_bytes(4, 4) == 16u64
+    assert level_bytes(5, 5) == 64u64
+    assert level_bytes(512, 341) == 176_128u64
+    // A thin level still rounds up to one block high.
+    assert level_bytes(512, 1) == 2_048u64
+}
+
+test "levels_halve_3_by_2_to_one" {
+    assert shapes(levels(3000, 2000, 512)) == "1x1,2x1,4x2,8x5,16x10,32x21,64x42,128x85,256x170,512x341"
+    assert shapes(levels(3000, 2000, 2048))
+        == "1x1,2x1,4x2,8x5,16x10,32x21,64x42,128x85,256x170,512x341,1024x682,2048x1365"
+}
+
+test "levels_cover_a_1x1_picture" {
+    assert shapes(levels(1, 1, 512)) == "1x1"
+    // Even at a tiny edge the one level stays.
+    assert shapes(levels(1, 1, 1)) == "1x1"
+}
+
+test "levels_keep_a_thin_picture_one_pixel_high" {
+    assert shapes(levels(5000, 20, 512))
+        == "1x1,2x1,4x1,8x1,16x1,32x1,64x1,128x1,256x1,512x2"
+    assert shapes(levels(5000, 20, 2048))
+        == "1x1,2x1,4x1,8x1,16x1,32x1,64x1,128x1,256x1,512x2,1024x4,2048x8"
+}
+
+test "levels_halve_100x100_to_one" {
+    assert shapes(levels(100, 100, 512)) == "1x1,3x3,6x6,12x12,25x25,50x50,100x100"
+    assert shapes(levels(100, 100, 512)) == shapes(levels(100, 100, 2048))
+}
+
+test "small_prefix_stops_at_128_px" {
+    // The header plus every level up to 128 px, and nothing sharper.
+    assert small_prefix(photo(1, 1, false)) == 15_216u64
+}
+
+test "small_prefix_counts_no_sharp_levels" {
+    // A `.bl` file starts at 1024, so only its header is in the small prefix.
+    let sharp: CopyHeader = CopyHeader {
+        date: 1,
+        size: 1,
+        width: 2048,
+        height: 1365,
+        first_edge: 1024,
+        last_edge: 2048,
+        provisional: false,
+    }
+    assert small_prefix(sharp) == 64u64
+}

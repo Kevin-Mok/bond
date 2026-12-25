@@ -1,33 +1,140 @@
 /// The on-disk copy format: a 64-byte header then BC7 levels, smallest first. New in Bondly.
-/// Stub: the `copy-format` card fills it in.
 namespace bondcore
 
-/// One BC7 level in a copy file. The `copy-format` card fills it in.
-pub struct Level {}
+/// A copy file's fixed header. Every number is little-endian; 20 zero bytes pad it to 64.
+@derive(Copy, Eq, Show)
+pub struct CopyHeader {
+    /// The source's own date, in nanoseconds.
+    date: i64
+    /// The source file's size, so an edited photo replaces its copies.
+    size: u64
+    /// The largest level's width.
+    width: u32
+    /// The largest level's height.
+    height: u32
+    /// The long edge of the smallest level this file holds.
+    first_edge: u32
+    /// The long edge of the largest level this file holds.
+    last_edge: u32
+    /// Bit 0 of the header flags: built from a stored thumbnail or a preview.
+    provisional: bool
+}
 
-/// A copy file's header. The `copy-format` card fills it in.
-pub struct CopyHeader {}
+/// One BC7 level in a copy file. `w` and `h` are its pixel size.
+@derive(Copy, Eq, Show)
+pub struct Level {
+    w: u32
+    h: u32
+}
 
+/// The header's size on disk.
+const HEADER_BYTES: u64 = 64
+/// The only version this reader knows.
+const VERSION: u32 = 1
+/// No level may be wider or taller than this.
+const MAX_EDGE: u32 = 2048
+/// The long edge a `.bm` file ends at.
+const SMALL_EDGE: u32 = 128
+
+/// The size a `w` by `h` picture shrinks to so its long edge is `edge`, never larger than
+/// itself and never above `edge`.
 pub fn fit(w: u32, h: u32, edge: u32) -> (u32, u32) {
-    (w, h)
+    if w == 0u32 || h == 0u32 || edge == 0u32 {
+        return (1u32, 1u32)
+    }
+    if w >= h {
+        let ow: u32 = std.num.min(w, edge)
+        let oh: u64 = h.to_u64() * ow.to_u64() / w.to_u64()
+        (ow, std.num.max(1u32, oh.to_u32()))
+    } else {
+        let oh: u32 = std.num.min(h, edge)
+        let ow: u64 = w.to_u64() * oh.to_u64() / h.to_u64()
+        (std.num.max(1u32, ow.to_u32()), oh)
+    }
 }
 
+/// The bytes one BC7 level takes: a 16-byte block for every 4 by 4 pixels, edges rounded up.
 pub fn level_bytes(w: u32, h: u32) -> u64 {
-    0u64
+    let bw: u64 = (w.to_u64() + 3u64) / 4u64
+    let bh: u64 = (h.to_u64() + 3u64) / 4u64
+    bw * bh * 16u64
 }
 
+/// The level chain of a `w` by `h` picture at `edge`, smallest first and down to 1x1.
 pub fn levels(w: u32, h: u32, edge: u32) -> Vec<Level> {
-    Vec.new()
+    let (fw, fh): (u32, u32) = fit(w, h, edge)
+    let out: Vec<Level> = Vec.new()
+    loop (lw: u32 = fw, lh: u32 = fh) {
+        out.push(Level { w: lw, h: lh })
+        if lw <= 1u32 && lh <= 1u32 {
+            break
+        }
+        continue(std.num.max(1u32, lw / 2u32), std.num.max(1u32, lh / 2u32))
+    }
+    out.reverse()
+    out
 }
 
+/// The header bytes, ready to write at offset 0.
 pub fn write_header(h: CopyHeader) -> Vec<u8> {
-    Vec.new()
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    b.push_bytes(b"BNDC")
+    b.push_u32_le(VERSION)
+    b.push_u64_le(h.date.to_u64())
+    b.push_u64_le(h.size)
+    b.push_u32_le(h.width)
+    b.push_u32_le(h.height)
+    b.push_u32_le(h.first_edge)
+    b.push_u32_le(h.last_edge)
+    let flags: u32 = if h.provisional { 1u32 } else { 0u32 }
+    b.push_u32_le(flags)
+    b.resize(HEADER_BYTES, 0u8)
+    std.bytes.Bytes.into_vec(move b)
 }
 
+/// The header a file starts with, or `.None` when it is not one of ours.
 pub fn read_header(b: [u8]) -> Option<CopyHeader> {
-    .None
+    if b.len < HEADER_BYTES {
+        return .None
+    }
+    if !std.bytes.eq(b[0..4], b"BNDC") {
+        return .None
+    }
+    if std.bytes.load_u32_le(b, 4u64) != VERSION {
+        return .None
+    }
+    let size: u64 = std.bytes.load_u64_le(b, 16u64)
+    let width: u32 = std.bytes.load_u32_le(b, 24u64)
+    let height: u32 = std.bytes.load_u32_le(b, 28u64)
+    let first_edge: u32 = std.bytes.load_u32_le(b, 32u64)
+    let last_edge: u32 = std.bytes.load_u32_le(b, 36u64)
+    if size == 0u64 || width == 0u32 || height == 0u32 {
+        return .None
+    }
+    if first_edge > MAX_EDGE || last_edge > MAX_EDGE {
+        return .None
+    }
+    let provisional: bool = (std.bytes.load_u32_le(b, 40u64) & 1u32) != 0u32
+    .Some(CopyHeader {
+        date: std.bytes.load_i64_le(b, 8u64),
+        size,
+        width,
+        height,
+        first_edge,
+        last_edge,
+        provisional,
+    })
 }
 
+/// The bytes up to the 128 px level: the header plus every level in it, which is enough to
+/// show a small tile before the rest is read.
 pub fn small_prefix(h: CopyHeader) -> u64 {
-    0u64
+    let total: u64 = HEADER_BYTES
+    for lv in levels(h.width, h.height, h.last_edge) {
+        let edge: u32 = std.num.max(lv.w, lv.h)
+        if edge >= h.first_edge && edge <= SMALL_EDGE {
+            total = total + level_bytes(lv.w, lv.h)
+        }
+    }
+    total
 }
