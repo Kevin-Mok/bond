@@ -387,10 +387,10 @@ No command in this plan has run yet in `bondly`, because the folder is empty. Th
 - [x] 2 `bvid-contract` (bvid added `Screen.resize`/`hide`/`show` and `Event.Restart`; quit bug still unnamed, exit codes 0-6 added; pin moved to `711b45f`, 2026-12-25)
 - [x] 3 `bc7-spike` go, `glide-spike` fallback, `video-spike` pass (2026-12-25)
 - [x] 4 `host-patches` (buttons, `Xft.dpi` scale, XDND drag-out; the window id came with `video-spike`, 2026-12-25)
-- [ ] 5 Wave 1, wave 2, wave 3
+- [x] 5 Wave 1, wave 2, wave 3
   - [x] Wave 1 (12 cards, 2026-12-25): every card PASSed on its first attempt. `sorting` 4, `zoom-math` 6, `mosaic` 10, `prefs-labels` 5, `fs-list` 21, `marquee` 7, `details` 4, `pick-args` 7, `keys` 28, `tiers` 18, `copy-format` 15, `sharp-cap` 12. Merged from `791d9f6` to `73db08f`; full suite 179 passed.
   - [x] Wave 2 (8 cards, 2026-12-25): `state-nav` 29, `state-marks` 33, `state-viewer` 21, `naming` 7, `pool` 22, `view-sidebar` 4, `view-list` 15, `view-dialogs` 10. From `0ecf824` to `40070c4`; full suite 291 passed.
-  - [ ] Wave 3: `pick-state`, `view-pickbar`.
+  - [x] Wave 3 (2 cards, 2026-12-25): `pick-state` 23, `view-pickbar` 5. From `da25117` to `08b00b3`; full suite 319 passed. DC4 met.
 - [ ] 6 Join
 - [ ] 7 `install`
 - [ ] Verification 1-8, evidence recorded here

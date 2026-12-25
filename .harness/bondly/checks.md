@@ -81,6 +81,7 @@ Judgement calls recorded rather than hidden:
 
 | Card | PASS line | Merged |
 |---|---|---|
-| `pick-state` | `PASS core/pick_state.blood 23 tests` (MIN 9) | `da25117` |
+| `pick-state` | `PASS core/pick_state.blood 23 tests` (MIN 23) | `da25117` |
+| `view-pickbar` | `PASS app/pickbar.blood 5 tests` (MIN 5) | `08b00b3` |
 
 `pick-state` keeps `pick_name` as a plain `str`, so `view-pickbar` owns the text selection; `pick_multi` is a new public gate until `apply` lands; `pick_filter` reuses `rescan` and so clears errors as a side effect; `pick_cancel` returns `Effect.Quit` for the join.
