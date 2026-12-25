@@ -1,8 +1,242 @@
-/// Sidebar and status bar, ported from Fondly's `ui/sidebar.rs` and `ui/statusbar.rs`. Stub: the `view-sidebar` card fills it in.
+/// Sidebar and status bar, ported from Fondly's `ui/sidebar.rs` and `ui/statusbar.rs`.
+///
+/// The sidebar lists the folders inside the current one, then the user's bookmarks. A row is a
+/// folder name that jumps straight there, and the whole list scrolls when it is long. The status
+/// bar under the grid says how many folders and files there are, and how large the selection is.
 namespace bondly
 
-pub fn sidebar(s: bondcore.State, mut v: ui.View<bondcore.Action>) {
+/// The sidebar's width, and one folder row's height, in points.
+pub const SIDEBAR_W: f32 = 220.0
+pub const STATUS_BAR_H: f32 = 28.0
+priv const ROW_H: f32 = 28.0
+priv const RADIUS: f32 = 6.0
+
+/// The status bar's "surface", "border", "text" and "muted" colors, from Fondly's `theme.rs`.
+priv fn sb_surface() -> ui.Color { ui.Color.srgb(0x16u8, 0x18u8, 0x1bu8, 1.0) }
+priv fn sb_raised() -> ui.Color { ui.Color.srgb(0x1du8, 0x20u8, 0x24u8, 1.0) }
+priv fn sb_border() -> ui.Color { ui.Color.srgb(0x2au8, 0x2eu8, 0x33u8, 1.0) }
+priv fn sb_text() -> ui.Color { ui.Color.srgb(0xe6u8, 0xe8u8, 0xebu8, 1.0) }
+priv fn sb_muted() -> ui.Color { ui.Color.srgb(0x8bu8, 0x92u8, 0x9au8, 1.0) }
+priv fn sb_accent() -> ui.Color { ui.Color.srgb(0x4cu8, 0x8du8, 0xffu8, 1.0) }
+
+/// The folder name for a path, or the path itself when it has no last part.
+priv fn folder_name(path: str) -> str {
+    let name: str = std.path.file_name_in(std.path.host_flavor(), path) ?? return path.clone()
+    name
 }
 
+/// The sidebar: folders, then bookmarks, in a scrolling column.
+pub fn sidebar(s: bondcore.State, mut v: ui.View<bondcore.Action>) {
+    let surface: ui.StyleId = v.style(ui.Style {
+        bg: .Some(sb_surface()),
+        border_w: 1.0,
+        border: .Some(sb_border()),
+    })
+    let section: ui.StyleId = v.style(ui.Style {
+        pad: ui.Insets.xy(8.0, 0.0),
+    })
+    let heading: ui.StyleId = v.style(ui.Style {
+        color: .Some(sb_muted()),
+        font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD),
+    })
+    let row_style: ui.StyleId = v.style(ui.Style {
+        pad: ui.Insets.xy(8.0, 0.0),
+        radius: RADIUS,
+        hover_bg: .Some(sb_raised()),
+    })
+    let normal: ui.StyleId = v.style(ui.Style {
+        color: .Some(sb_text()),
+        font: ui.Font.sized(12.0, ui.FACE_REGULAR),
+    })
+    let current: ui.StyleId = v.style(ui.Style {
+        color: .Some(sb_accent()),
+        font: ui.Font.sized(12.0, ui.FACE_MEDIUM),
+    })
+    let empty: ui.StyleId = v.style(ui.Style {
+        color: .Some(sb_muted()),
+        font: ui.Font.sized(12.0, ui.FACE_REGULAR),
+    })
+    v.col("sidebar", ui.Box {
+        w: .Fixed { pt: SIDEBAR_W },
+        h: .Fill,
+        min_h: 0.0,
+        style: surface,
+    }) { mut v =>
+        v.scroll("sidebar-scroll", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+            v.col("sidebar-list", ui.Box {
+                w: .Fill,
+                gap: 2.0,
+                pad: ui.Insets.xy(4.0, 6.0),
+            }) { mut v =>
+                if s.subdirs.len() > 0u64 {
+                    v.row("sidebar-section-Folders", ui.Box {
+                        w: .Fill,
+                        h: .Fixed { pt: 22.0 },
+                        style: section,
+                        align: .Center,
+                    }) { mut v =>
+                        v.text("sidebar-section-Folders-title", "Folders", heading)
+                    }
+                    for folder in s.subdirs {
+                        v.row(folder.clone(), ui.Box {
+                            w: .Fill,
+                            h: .Fixed { pt: ROW_H },
+                            style: row_style,
+                            align: .Center,
+                        }) { mut v =>
+                            v.on_click(bondcore.Action.Go(folder.clone()))
+                            v.text("name", folder_name(folder), if folder == s.dir { current } else { normal })
+                        }
+                    }
+                }
+                if s.bookmarks.len() > 0u64 {
+                    v.row("sidebar-section-Bookmarks", ui.Box {
+                        w: .Fill,
+                        h: .Fixed { pt: 22.0 },
+                        style: section,
+                        align: .Center,
+                    }) { mut v =>
+                        v.text("sidebar-section-Bookmarks-title", "Bookmarks", heading)
+                    }
+                    for b in s.bookmarks {
+                        let key: str = "bookmark-${b.1}"
+                        v.row(key, ui.Box {
+                            w: .Fill,
+                            h: .Fixed { pt: ROW_H },
+                            style: row_style,
+                            align: .Center,
+                        }) { mut v =>
+                            v.on_click(bondcore.Action.Go(b.1.clone()))
+                            v.text("name", b.0.clone(), if b.1 == s.dir { current } else { normal })
+                        }
+                    }
+                }
+                if s.subdirs.len() == 0u64 && s.bookmarks.len() == 0u64 {
+                    v.row("sidebar-empty", ui.Box {
+                        w: .Fill,
+                        h: .Fixed { pt: ROW_H },
+                        style: row_style,
+                        align: .Center,
+                    }) { mut v =>
+                        v.text("sidebar-empty-label", "No folders", empty)
+                    }
+                }
+            }
+        })
+    }
+}
+
+/// The files the right side speaks for: every marked file, and the selected file when it is not
+/// one of them, with their sizes.
+pub fn selected_files(s: bondcore.State) -> (u64, u64) {
+    let count: u64 = 0u64
+    let bytes: u64 = 0u64
+    for i in 0..s.entries.len() {
+        if s.entries[i].kind is bondcore.Kind.Folder {
+            continue
+        }
+        let marked: bool = s.marked.contains(s.entries[i].path.clone())
+        let chosen: bool = s.selected < s.entries.len() && s.entries[s.selected].path == s.entries[i].path
+        if marked || chosen {
+            count = count + 1u64
+            bytes = std.u64.saturating_add(bytes, s.entries[i].size)
+        }
+    }
+    (count, bytes)
+}
+
+/// "0 B", "45 KB", "1.2 GB": 1024 per step, one decimal from MB up, and none for B and KB.
+pub fn human_size(bytes: u64) -> str {
+    let units: [str; 5] = ["B", "KB", "MB", "GB", "TB"]
+    let value: f64 = bytes.to_f64()
+    let unit: u64 = 0u64
+    while unit + 1u64 < 5u64 && value >= 1024.0 {
+        value = value / 1024.0
+        unit = unit + 1u64
+    }
+    // A KB that rounds up to 1024 is a megabyte.
+    if unit == 1u64 && std.f64.round(value) >= 1024.0 {
+        value = value / 1024.0
+        unit = 2u64
+    }
+    if unit == 0u64 {
+        return "$bytes B"
+    }
+    if unit == 1u64 {
+        return "${std.f64.round(value).to_u64()} ${units[unit]}"
+    }
+    let shown: str = std.text.fmt_f64_fixed(value, 1u64)
+    let trimmed: str = shown.strip_suffix(".0") ?? shown
+    "${trimmed} ${units[unit]}"
+}
+
+/// "92 folders · 134 files · 1.2 GB". A zero part is left out. Nothing gives "0 items".
+pub fn summary(folders: u64, files: [bondcore.Entry]) -> str {
+    let parts: Vec<str> = Vec.new()
+    if folders > 0u64 {
+        if folders == 1u64 {
+            parts.push("1 folder")
+        } else {
+            parts.push("$folders folders")
+        }
+    }
+    if files.len() > 0u64 {
+        let bytes: u64 = 0u64
+        for file in files {
+            bytes = std.u64.saturating_add(bytes, file.size)
+        }
+        if files.len() == 1u64 {
+            parts.push("1 file")
+        } else {
+            parts.push("${files.len()} files")
+        }
+        parts.push(human_size(bytes))
+    }
+    if parts.len() == 0u64 {
+        return "0 items"
+    }
+    std.text.join(parts, " · ")
+}
+
+/// "3 selected · 45 MB".
+pub fn selection(count: u64, bytes: u64) -> str {
+    "$count selected · ${human_size(bytes)}"
+}
+
+/// The status bar under the grid: folders and files, and the selection's size.
 pub fn statusbar(s: bondcore.State, mut v: ui.View<bondcore.Action>) {
+    let bar: ui.StyleId = v.style(ui.Style {
+        bg: .Some(sb_surface()),
+        border_w: 1.0,
+        border: .Some(sb_border()),
+        pad: ui.Insets.xy(12.0, 0.0),
+    })
+    let muted: ui.StyleId = v.style(ui.Style {
+        color: .Some(sb_muted()),
+        font: ui.Font.sized(11.0, ui.FACE_REGULAR),
+    })
+    let ink: ui.StyleId = v.style(ui.Style {
+        color: .Some(sb_text()),
+        font: ui.Font.sized(11.0, ui.FACE_REGULAR),
+    })
+    // Folder tiles lead the grid, so the rest of the entries are the files.
+    let folders: u64 = 0u64
+    while folders < s.entries.len() && (s.entries[folders].kind is bondcore.Kind.Folder) {
+        folders = folders + 1u64
+    }
+    let (count, bytes) = selected_files(s)
+    let files: [bondcore.Entry] = s.entries.view_of()[folders..]
+    v.row("status-bar", ui.Box {
+        w: .Fill,
+        h: .Fixed { pt: STATUS_BAR_H },
+        style: bar,
+        align: .Center,
+        gap: 12.0,
+    }) { mut v =>
+        v.text("status-summary", summary(folders, files), muted)
+        if count > 0u64 {
+            v.col("status-grow", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 } }) { _v => () }
+            v.text("status-selection", selection(count, bytes), ink)
+        }
+    }
 }

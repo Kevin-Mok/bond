@@ -1,0 +1,90 @@
+/// The status bar's numbers, ported from Fondly's `ui/statusbar.rs` tests under the same names.
+/// The sidebar itself carries no Rust tests; the card's rules for it are the layout above.
+namespace bondly
+
+/// A file entry called `f<index>.jpg` in `dir`, `size` bytes long.
+priv fn sb_file(dir: str, index: u64, size: u64) -> bondcore.Entry {
+    let name: str = "f$index.jpg"
+    bondcore.Entry {
+        path: std.path.join(dir, name.clone()),
+        name,
+        kind: bondcore.Kind.Image,
+        mtime: index.to_i64(),
+        taken: index.to_i64(),
+        size,
+    }
+}
+
+/// A folder entry called `name` in `dir`.
+priv fn sb_folder(dir: str, name: str) -> bondcore.Entry {
+    bondcore.Entry {
+        path: std.path.join(dir, name.clone()),
+        name: name.clone(),
+        kind: bondcore.Kind.Folder,
+        mtime: 0i64,
+        taken: 0i64,
+        size: 0u64,
+    }
+}
+
+/// A state on `/photos` showing `entries`.
+priv fn sb_state(move entries: Vec<bondcore.Entry>) -> bondcore.State {
+    let len: u64 = entries.len()
+    bondcore.State {
+        dir: "/photos",
+        cell: 200.0,
+        visible: (0u64, len),
+        win: (800.0, 600.0),
+        view: bondcore.PhotoView { zoom: 1.0, pan: (0.0, 0.0), quarter_turns: 0 },
+        entries,
+    }
+}
+
+test "status_bar_human_size" {
+    assert human_size(0u64) == "0 B"
+    assert human_size(1u64) == "1 B"
+    assert human_size(1023u64) == "1023 B"
+    assert human_size(1024u64) == "1 KB"
+    assert human_size(45u64 * 1024u64) == "45 KB"
+    assert human_size(45u64 * 1024u64 * 1024u64) == "45 MB"
+    assert human_size(1_288_490_188u64) == "1.2 GB"
+}
+
+test "status_bar_summary_lists_folders_files_and_size" {
+    let files: Vec<bondcore.Entry> = Vec.new()
+    for i in 0u64..134u64 {
+        files.push(sb_file("/photos", i, 10_000_000u64))
+    }
+    assert summary(92u64, files) == "92 folders · 134 files · 1.2 GB"
+}
+
+test "status_bar_summary_leaves_out_zero_parts" {
+    let none: Vec<bondcore.Entry> = Vec.new()
+    assert summary(0u64, none) == "0 items"
+    assert summary(1u64, none) == "1 folder"
+    assert summary(7u64, none) == "7 folders"
+    let one: Vec<bondcore.Entry> = Vec.new()
+    one.push(sb_file("/photos", 0u64, 45u64 * 1024u64 * 1024u64))
+    assert summary(0u64, one) == "1 file · 45 MB"
+    assert summary(1u64, one) == "1 folder · 1 file · 45 MB"
+}
+
+test "status_bar_selection_counts_each_file_once" {
+    let entries: Vec<bondcore.Entry> = Vec.new()
+    entries.push(sb_folder("/photos", "album"))
+    entries.push(sb_file("/photos", 0u64, 1_000u64))
+    entries.push(sb_file("/photos", 1u64, 2u64 * 1024u64 * 1024u64))
+    entries.push(sb_file("/photos", 2u64, 3u64 * 1024u64 * 1024u64))
+    entries.push(sb_file("/photos", 3u64, 4u64 * 1024u64 * 1024u64))
+    let s: bondcore.State = sb_state(entries)
+    s.marked.push(s.entries[2u64].path.clone())
+    s.marked.push(s.entries[3u64].path.clone())
+    s.selected = 4u64
+    assert selected_files(s) == (3u64, 9u64 * 1024u64 * 1024u64)
+    assert selection(3u64, 9u64 * 1024u64 * 1024u64) == "3 selected · 9 MB"
+
+    s.selected = 3u64
+    assert selected_files(s) == (2u64, 5u64 * 1024u64 * 1024u64)
+    s.selected = 0u64
+    assert selected_files(s) == (2u64, 5u64 * 1024u64 * 1024u64)
+}
