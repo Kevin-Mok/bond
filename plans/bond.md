@@ -444,5 +444,6 @@ No command in this plan has run yet in `bond`, because the folder is empty. The 
   - [ ] Stage 3: `app/main.blood` and `app/{app,grid,viewer,loader}.blood`; cards `app-copies`, `loader-chain`, `app-shell`, `grid-chrome`, `viewer-full`, `app-video`, `scenes-bench`.
     - [x] `app-copies` (2026-12-25): `core/thumbs.blood` 7 tests and `app/loader.blood` 8, suite 366, merged as `f9c3b5c`.
     - [x] `app-shell` (2026-12-26): `app/main.blood`, `app/app.blood` (12 tests), `app/grid.blood` (4), `app/viewer.blood` (1); suite 383; a real window on `:1` lists 362 fixture files and uploads 20 copies; merged as `7fd1789`, then `faca354` for the startup bookmark stat.
+    - [x] `loader-chain` (2026-12-26): `Store.page` hands the square BC7 page chain, `Pool.size` the level size, and `app/app.blood` lost its UI-thread copy reads; loader 12 tests, pool 23, app 12, suite 388; merged as `2b0f57e`, then `92cde47` to fit the page bounds inside the class edge. A real window on `:1` still uploads 20 copies.
 - [ ] 7 `install`
 - [ ] Verification 1-8, evidence recorded here
