@@ -313,6 +313,7 @@ Step 6's app files are new, so they ship as sequential shards, one eco worker at
 | Card | Files | Holds | Done-check |
 |---|---|---|---|
 | **`app-copies`** | `core/thumbs.blood`, `app/loader.blood` | copy keys and paths, shared thumbnails, level reads from `.bm`/`.bl`, background builds, NVMe/USB slots | `scripts/check core/thumbs.blood 5` and `scripts/check app/loader.blood 6` |
+| **`loader-chain`** | `app/loader.blood`, `app/pool.blood` | the square BC7 page chain a `Window.upload_bc7` page takes, and the level's own size, so no file is read on the UI thread | `scripts/check app/loader.blood 9` and `scripts/check app/pool.blood 22` |
 | **`app-shell`** | `app/main.blood`, `app/app.blood`, `app/grid.blood`, `app/viewer.blood` | args, prefs, window loop, keys, `apply`, effects, trash/open, pool pump, grid tiles, flat viewer | `blood check core native app` 0 plus the `BOND_SMOKE` window run |
 | **`grid-chrome`** | `app/grid.blood` | top bar, zoom slider, tile menus, marquees, mosaics, drag-out, selection chrome | `scripts/check app/grid.blood N` |
 | **`viewer-full`** | `app/viewer.blood` | pan/zoom/rotate, 100%, full-size uploads, next/previous, video seam | `scripts/check app/viewer.blood N` |
@@ -335,7 +336,9 @@ pub fn Store.new(cache: str, sharp_root: Option<str>) -> Store
 pub fn Store.m_file(s: Store, key: str) -> str
 pub fn Store.l_file(s: Store, key: str) -> Option<str>
 pub fn Store.read(s: Store, key: str, c: bondcore.Class) -> PoolReady
+pub fn Store.page(s: Store, key: str, c: bondcore.Class) -> PoolReady
 pub fn Store.build(s: Store, src: str) -> bool
+pub fn Pool.size(p: Pool, key: str, px: f32) -> Option<(u32, u32)>
 pub struct Loader
 pub fn Loader.new(store: Store) -> Loader
 pub fn Loader.share(l: Loader) -> Loader
@@ -346,7 +349,7 @@ pub fn Loader.pump(mut l: Loader) -> Vec<PoolReady>
 pub fn Loader.close(move l: Loader)
 ```
 
-0.0.22 has no detached task: `fork` is refused outside a lexical `scope`, so the app opens the scope and forks four `Loader.work(Loader.share(loader))`, and `close(move l)` stops and wakes every worker before the scope joins them. `Loader.want` needs a `Clock`. With no sharp root, a K1 or K2 job answers an empty read at once, so a pool slot is marked failed rather than staying handed forever.
+0.0.22 has no detached task: `fork` is refused outside a lexical `scope`, so the app opens the scope and forks four `Loader.work(Loader.share(loader))`, and `close(move l)` stops and wakes every worker before the scope joins them. `Loader.want` needs a `Clock`. With no sharp root, a K1 or K2 job answers an empty read at once, so a pool slot is marked failed rather than staying handed forever. `Store.page` is the square BC7 page chain `Window.upload_bc7` takes (levels 4 px to the class edge, smallest first); its `w`/`h` are the copy level that class shows, so drawing can keep the picture's aspect.
 
 Class edges: S 128, M 512, K1 1024, K2 2048. S and M read `.bm`; K1 and K2 read `.bl`. A read picks the largest level whose long edge is at or under the class edge, else the smallest. Known gaps carried to later cards: EXIF orientation is read but copies are not rotated yet; `--cache` tree mode; scenes and bench.
 
@@ -438,6 +441,8 @@ No command in this plan has run yet in `bond`, because the folder is empty. The 
 - [ ] 6 Join
   - [x] Stage 1 (2026-12-25): `core/state.blood` `apply` dispatches every action; `PASS core/state.blood 10 tests`, merged as `65d2e57`.
   - [x] Stage 2 (2026-12-25): `native/shim.c` decodes JPEG and HEIF, halves and encodes BC7; `native/build.blood` writes the `.bm` chain down to 1x1 and a `.bl` of the 1024 and 2048 levels. `PASS native/shim.blood 8 tests`, `PASS native/build.blood 14 tests`. Two judgement calls: `.bl` holds only the levels at or above 1024 (the plan's `0.7 + 2.8 MB` row), and `-O2` is required in `native/package.blood` because bc7enc16's `params_init` is a C99 `inline` with no external definition. The decode had no owner in step 6; recorded in `docs/postmortem/2026-12-25-join-build-shim-stub.md`.
-  - [ ] Stage 3: `app/main.blood` and `app/{app,loader,grid,viewer,video,scenes,bench}.blood`.
+  - [ ] Stage 3: `app/main.blood` and `app/{app,grid,viewer,loader}.blood`; cards `app-copies`, `loader-chain`, `app-shell`, `grid-chrome`, `viewer-full`, `app-video`, `scenes-bench`.
+    - [x] `app-copies` (2026-12-25): `core/thumbs.blood` 7 tests and `app/loader.blood` 8, suite 366, merged as `f9c3b5c`.
+    - [x] `app-shell` (2026-12-26): `app/main.blood`, `app/app.blood` (12 tests), `app/grid.blood` (4), `app/viewer.blood` (1); suite 383; a real window on `:1` lists 362 fixture files and uploads 20 copies; merged as `7fd1789`, then `faca354` for the startup bookmark stat.
 - [ ] 7 `install`
 - [ ] Verification 1-8, evidence recorded here
