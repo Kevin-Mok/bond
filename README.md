@@ -52,6 +52,7 @@ Each capability below is a merged card with its ported Rust tests, not a mock-up
 - `tiers` picks the smallest copy that covers the pixels on screen and `pool` keeps those pages on the GPU, so a zoom swaps a mip instead of decoding a file.
 - `copy-format` fixes the on-disk pages — a 64-byte header, levels smallest first, each `ceil(w/4) * ceil(h/4) * 16` bytes — and `sharp-cap` keeps sharp copies under the configured cap (`sharp_cap_gb`) by evicting the oldest first, and refuses to delete any name that is not 32 hex digits plus `.bl` in a two-hex-digit folder.
 - `pick-state` and `view-pickbar` give the Trash flow its confirmation and bar. The viewer window itself is the join's remaining work.
+- Folder tiles show a live mosaic of the folder's own photos and clips (`folder-mosaic`): the loader lists the folder off the UI thread, and each pane is a pool copy clipped to cover its pane.
 
 ## What Exists Today
 

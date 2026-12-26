@@ -33,6 +33,12 @@ priv const GRID_NAME_MIN_CELL: f32 = 120.0
 priv const GRID_PLAY: f32 = 10.0
 priv const GRID_CHECK: f32 = 12.0
 priv const GRID_CHECK_INSET: f32 = 6.0
+/// The gap between panes of a folder mosaic, as a fraction of the tile side, from Fondly's
+/// `mosaic::SEAM`, and the smallest pane a tile draws.
+pub const MOSAIC_SEAM: f32 = 1.0 / 96.0
+priv const MOSAIC_MIN_PANE: f32 = 1.0
+/// The "DIR" a folder tile kept before its mosaic's first picture arrives.
+priv const GRID_DIR_LABEL: str = "DIR"
 
 /// The grid's "surface", "raised", "border", "text", "muted" and "accent", from Fondly's
 /// `theme.rs`, as the sidebar, list and dialogs use them.
@@ -184,6 +190,32 @@ pub fn fit_in_cell(w: f32, h: f32, cell: f32) -> (f32, f32) {
     (w * scale, h * scale)
 }
 
+/// The size a picture is drawn at to cover `pw` by `ph`: uniform scaling, so its aspect is kept
+/// and the overflow is clipped by the pane. A zero source or pane falls back to the pane.
+pub fn cover_size(sw: f32, sh: f32, pw: f32, ph: f32) -> (f32, f32) {
+    if sw <= 0.0 || sh <= 0.0 || pw <= 0.0 || ph <= 0.0 {
+        return (pw, ph)
+    }
+    let scale: f32 = std.f32.max(pw / sw, ph / sh)
+    (sw * scale, sh * scale)
+}
+
+/// A mosaic pane shrunk by half a seam on each side that is not on the tile's edge, so two
+/// neighbouring pictures never touch, from Fondly's `mosaic::shrink`.
+pub fn shrink_pane(pane: bondcore.Pane) -> bondcore.Pane {
+    let half: f32 = MOSAIC_SEAM * 0.5
+    let left: bool = std.f32.abs(pane.x) < 0.00001
+    let top: bool = std.f32.abs(pane.y) < 0.00001
+    let right: bool = std.f32.abs(pane.x + pane.w - 1.0) < 0.00001
+    let bottom: bool = std.f32.abs(pane.y + pane.h - 1.0) < 0.00001
+    bondcore.Pane {
+        x: if left { pane.x } else { pane.x + half },
+        y: if top { pane.y } else { pane.y + half },
+        w: pane.w - if left { 0.0 } else { half } - if right { 0.0 } else { half },
+        h: pane.h - if top { 0.0 } else { half } - if bottom { 0.0 } else { half },
+    }
+}
+
 /// What a press with `mods` on tile `index` means, as Fondly's `press_action`: extend from the
 /// anchor with Shift, toggle the mark with Ctrl or Opt, and otherwise select.
 pub fn press_action(mods: ui.Mods, index: u64) -> bondcore.Action {
@@ -215,6 +247,7 @@ priv struct GridStyles {
     track: ui.StyleId,
     thumb: ui.StyleId,
     drag_box: ui.StyleId,
+    pane: ui.StyleId,
 }
 
 /// The grid's styles for one frame.
@@ -286,6 +319,9 @@ priv fn grid_styles(mut v: ui.View<bondcore.Action>) -> GridStyles {
             border_w: 1.0,
             border: .Some(ui.Color.with_alpha(gr_accent(), 0.6)),
             radius: 2.0,
+        }),
+        pane: v.style(ui.Style {
+            clip_children: true,
         }),
     }
 }
@@ -640,6 +676,76 @@ priv fn tile_drag(index: u64, ev: ui.DragEvent) -> Option<bondcore.Action> {
     }
 }
 
+/// True when at least one of a folder's mosaic samples is on the GPU. Until then the tile keeps
+/// its flat label, so the user never watches a half-built mosaic flicker.
+priv fn mosaic_has_image(p: Pool, samples: [bondcore.MosaicSample], px: f32) -> bool {
+    for sample in samples {
+        if !p.image(sample.key.clone(), px).is_none() {
+            return true
+        }
+    }
+    false
+}
+
+/// A folder tile's mosaic: one picture per sample, each in a pane laid out from its own aspect,
+/// seeded from the folder's path so the same folder always looks the same. Every pane is clipped,
+/// and the picture inside is scaled to cover it, so nothing is stretched and nothing bleeds into
+/// its neighbour. A sample without a copy yet keeps its pane as bare surface.
+priv fn draw_folder_mosaic(p: Pool, e: bondcore.Entry, cell: f32, px: f32, st: GridStyles, samples: Vec<bondcore.MosaicSample>, mut v: ui.View<bondcore.Action>) {
+    let aspects: Vec<f32> = Vec.new()
+    for sample in samples {
+        match p.size(sample.key.clone(), px) {
+            .Some((w, h)) => if h > 0u32 { aspects.push(w.to_f32() / h.to_f32()) } else { aspects.push(1.0) },
+            .None => aspects.push(1.0),
+        }
+    }
+    let panes: Vec<bondcore.Pane> = bondcore.mosaic_layout(aspects.view_of(), bondcore.mosaic_seed(e.path.clone()))
+    for i in 0..panes.len() {
+        let pane: bondcore.Pane = shrink_pane(panes[i])
+        let x: f32 = pane.x * cell
+        let y: f32 = pane.y * cell
+        let w: f32 = std.f32.max(pane.w * cell, MOSAIC_MIN_PANE)
+        let h: f32 = std.f32.max(pane.h * cell, MOSAIC_MIN_PANE)
+        let sample: bondcore.MosaicSample = samples[i].clone()
+        let cover: (f32, f32) = match p.size(sample.key.clone(), px) {
+            .Some((sw, sh)) => cover_size(sw.to_f32(), sh.to_f32(), w, h),
+            .None => (w, h),
+        }
+        let image: Option<ui.ImageId> = p.image(sample.key.clone(), px)
+        v.col("mosaic-layer-${i}", ui.Box {
+            w: .Fill,
+            h: .Fill,
+            gap: 0.0,
+        }, |mut v| {
+            v.spacer("mosaic-top-${i}", .Fill, .Fixed { pt: y })
+            v.row("mosaic-row-${i}", ui.Box {
+                w: .Fill,
+                h: .Fixed { pt: h },
+                gap: 0.0,
+            }, |mut v| {
+                v.spacer("mosaic-left-${i}", .Fixed { pt: x }, .Fill)
+                v.stack("mosaic-pane-${i}", ui.Box {
+                    w: .Fixed { pt: w },
+                    h: .Fixed { pt: h },
+                    style: st.pane,
+                }, |mut v| {
+                    match image {
+                        .Some(id) => v.col("mosaic-crop-${i}", ui.Box {
+                            w: .Fill,
+                            h: .Fill,
+                            align: .Center,
+                            justify: .Center,
+                        }, |mut v| {
+                            v.image("mosaic-pic-${i}", ui.Size { w: cover.0, h: cover.1 }, id)
+                        }),
+                        .None => (),
+                    }
+                })
+            })
+        })
+    }
+}
+
 /// One tile: the pool's picture fitted inside the cell, a play badge on a video, the entry's
 /// label when there is no copy, its name under it when the cell is big enough, the soft ring and
 /// checkbox when it is marked, and the selection ring last, so the picture cannot cover it.
@@ -655,6 +761,16 @@ priv fn draw_tile(s: bondcore.State, p: Pool, index: u64, st: GridStyles, mut v:
         .None => (cell, cell),
     }
     let image: Option<ui.ImageId> = p.image(copy, px)
+    // A folder tile shows its own photos, once at least one of their copies is on the GPU.
+    let samples: Vec<bondcore.MosaicSample> = if e.kind is bondcore.Kind.Folder {
+        match s.mosaics.lookup(e.path.clone()) {
+            .Some(found) => found,
+            .None => Vec.new(),
+        }
+    } else {
+        Vec.new()
+    }
+    let mosaic: bool = samples.len() > 0u64 && mosaic_has_image(p, samples.view_of(), px)
     let selected: bool = index == s.selected
     let marked: bool = s.marked.contains(e.path.clone())
     v.stack(e.path.clone(), ui.Box {
@@ -671,18 +787,22 @@ priv fn draw_tile(s: bondcore.State, p: Pool, index: u64, st: GridStyles, mut v:
                 h: .Fixed { pt: cell },
                 style: st.art,
             }, |mut v| {
-                v.col("art-box", ui.Box {
-                    w: .Fill,
-                    h: .Fill,
-                    align: .Center,
-                    justify: .Center,
-                }, |mut v| {
-                    match image {
-                        .Some(id) => v.image("pic", ui.Size { w: art.0, h: art.1 }, id),
-                        // No copy on the GPU yet: the flat background says what the entry is.
-                        .None => v.text("kind", icon_label(e), st.label),
-                    }
-                })
+                if mosaic {
+                    draw_folder_mosaic(p, e, cell, px, st, samples.clone(), mut v)
+                } else {
+                    v.col("art-box", ui.Box {
+                        w: .Fill,
+                        h: .Fill,
+                        align: .Center,
+                        justify: .Center,
+                    }, |mut v| {
+                        match image {
+                            .Some(id) => v.image("pic", ui.Size { w: art.0, h: art.1 }, id),
+                            // No copy on the GPU yet: the flat background says what the entry is.
+                            .None => v.text("kind", icon_label(e), st.label),
+                        }
+                    })
+                }
                 if e.kind is bondcore.Kind.Video {
                     v.col("play-layer", ui.Box {
                         w: .Fill,

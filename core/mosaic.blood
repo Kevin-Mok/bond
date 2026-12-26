@@ -53,6 +53,22 @@ pub fn mosaic_layout(aspects: [f32], seed: u64) -> Vec<Pane> {
     massign(panes, values)
 }
 
+/// The photos and clips a folder tile shows: the media entries, spread over the folder's own
+/// order and capped at `MAX_SAMPLES`. The caller lists the folder first.
+pub fn mosaic_samples(move files: Vec<Entry>) -> Vec<Entry> {
+    let media: Vec<Entry> = Vec.new()
+    for e in files {
+        if e.kind is Kind.Image | Kind.Video {
+            media.push(e.clone())
+        }
+    }
+    let out: Vec<Entry> = Vec.new()
+    for i in mosaic_pick(media.len(), MAX_SAMPLES) {
+        out.push(media[i].clone())
+    }
+    out
+}
+
 /// One or two samples: the layout already follows the sample order.
 priv fn mlayout_small(aspects: Vec<f32>, seed: u64) -> Vec<Pane> {
     let panes: Vec<Pane> = Vec.new()

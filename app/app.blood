@@ -24,6 +24,9 @@ priv const APP_EVENTS: u64 = 64u64
 priv const APP_LOOKUPS: u64 = 64u64
 /// How many copies the loader is asked to read in one frame.
 priv const APP_JOBS: u64 = 4u64
+/// How many folder tiles one frame asks the loader to list. A folder on a sleeping drive must
+/// never hold the screen, so a large page fills its mosaics over a few frames.
+priv const APP_FOLDER_ASKS: u64 = 6u64
 /// The bytes of copy one frame may upload, from the Design.
 priv const APP_UPLOAD_BUDGET: u64 = 8u64 * 1024u64 * 1024u64
 /// The longest the loop sleeps between frames when nothing happened.
@@ -676,7 +679,54 @@ fn frame_work(mut s: bondcore.State, mut pool: Pool, store: Store, mut copies: C
             built = true
         }
     }
-    pool.want(wanted, keys)
+    // The folder tiles on screen want their mosaic's own copies too. Copies of entries keep their
+    // places first, so the pool's indexes still name entries; the samples follow at the end.
+    let mosaic_keys: Vec<str> = Vec.new()
+    let mosaic_needs: Vec<bondcore.Need> = Vec.new()
+    // A mosaic pane is at most a little over half a cell, so M is the sharpest copy it can show.
+    // K1/K2 would read the USB drive for a picture no pane can draw at full size.
+    let sample_px: f32 = s.cell * s.scale * 0.7
+    let sample_class: bondcore.Class = match bondcore.class_for(sample_px) {
+        .S => .S,
+        .M => .M,
+        .K1 | .K2 | .Full => .M,
+    }
+    if s.layout is bondcore.Layout.Grid {
+        let at: u64 = s.visible.0
+        while at < s.visible.1 && at < len {
+            let entry: bondcore.Entry = s.entries[at]
+            if entry.kind is bondcore.Kind.Folder {
+                match s.mosaics.lookup(entry.path.clone()) {
+                    .Some(samples) => {
+                        for sample in samples {
+                            let state: u8 = copies_state(mut copies, store, sample.key.clone(), sample_class, mut budget)
+                            if state == 1u8 {
+                                mosaic_keys.push(sample.key.clone())
+                                mosaic_needs.push(bondcore.Need { index: keys.len + mosaic_keys.len() - 1u64, class: sample_class })
+                            } else if state == 2u8 {
+                                // A sample with no copy yet is built on a worker, like a photo tile.
+                                work.build(sample.path.clone(), sample.kind, now_ms)
+                                built = true
+                            }
+                        }
+                    },
+                    .None => (),
+                }
+            }
+            at = at + 1u64
+        }
+    }
+    let all_keys: Vec<str> = Vec.with_capacity(keys.len + mosaic_keys.len())
+    for k in keys {
+        all_keys.push(k.clone())
+    }
+    for k in mosaic_keys {
+        all_keys.push(k.clone())
+    }
+    for n in move mosaic_needs {
+        wanted.push(n)
+    }
+    pool.want(wanted, all_keys.view_of())
     let jobs: u64 = 0u64
     while jobs < APP_JOBS {
         match pool.next() {
@@ -709,6 +759,38 @@ fn frame_work(mut s: bondcore.State, mut pool: Pool, store: Store, mut copies: C
         sh.release_image(gone[i])
     }
     FrameOut { builds: built, uploaded }
+}
+
+// ---- the folder mosaics on screen ---------------------------------------------
+
+/// Asks the loader to list at most `APP_FOLDER_ASKS` folder tiles this frame. A tile is asked
+/// once per listing: `asked` remembers the answer is on its way, and `State.mosaics` the one that
+/// arrived. The loader lists on a worker, so a sleeping drive never holds the screen.
+fn ask_folder_mosaics(s: bondcore.State, mut work: Loader, mut asked: Map<str, bool>) {
+    let asks: u64 = 0u64
+    let at: u64 = s.visible.0
+    while at < s.visible.1 && at < s.entries.len() && asks < APP_FOLDER_ASKS {
+        let entry: bondcore.Entry = s.entries[at]
+        if entry.kind is bondcore.Kind.Folder && !s.mosaics.contains(entry.path.clone()) && !asked.contains(entry.path.clone()) {
+            work.folder(entry.path.clone())
+            asked.insert(entry.path.clone(), true)
+            asks = asks + 1u64
+        }
+        at = at + 1u64
+    }
+}
+
+/// Writes every folder sample list the loader has finished into the state. Answers whether one
+/// arrived, so the window draws the new mosaics this frame.
+fn take_folder_samples(mut s: bondcore.State, mut work: Loader) -> bool {
+    let got: Vec<(str, Vec<bondcore.MosaicSample>)> = work.samples()
+    let fresh: bool = false
+    for pair in move got {
+        let (dir, samples) = pair
+        s.mosaics.insert(dir, samples)
+        fresh = true
+    }
+    fresh
 }
 
 // ---- one frame's layout -------------------------------------------------------
@@ -748,6 +830,7 @@ fn window_loop(mut state: bondcore.State, mut work: Loader, store: Store, mut sh
     let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(APP_EVENTS, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
     let pool: Pool = Pool.new()
     let copies: Copies = Copies { seen: Map.new() }
+    let asked: Map<str, bool> = Map.new()
     let keys: Vec<str> = Vec.new()
     let stamp: Option<KeyStamp> = .None
     let effects: Vec<bondcore.Effect> = Vec.new()
@@ -763,6 +846,13 @@ fn window_loop(mut state: bondcore.State, mut work: Loader, store: Store, mut sh
             changed = true
         }
         lay_out_screen(mut state)
+        // Folder tiles ask the loader for their sample lists, and take the ones that finished.
+        if state.screen is bondcore.Screen.Grid && state.layout is bondcore.Layout.Grid {
+            ask_folder_mosaics(state, mut work, mut asked)
+        }
+        if take_folder_samples(mut state, mut work) {
+            changed = true
+        }
         // The copy keys are hashed once per listing, not once per frame.
         let fresh: KeyStamp = key_stamp(state)
         match stamp {
@@ -770,6 +860,9 @@ fn window_loop(mut state: bondcore.State, mut work: Loader, store: Store, mut sh
                 if old != fresh {
                     keys = copy_keys(state.entries.view_of())
                     stamp = .Some(fresh)
+                    // A listing change is a new set of folders: their mosaics are asked again.
+                    state.mosaics = Map.new()
+                    asked = Map.new()
                     changed = true
                 }
             },

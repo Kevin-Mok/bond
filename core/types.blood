@@ -18,6 +18,14 @@ pub struct Entry {
     created: Option<i64> = .None
 }
 
+/// One photo a folder tile's mosaic shows: its copy key, its path and its kind.
+@derive(Eq, Show)
+pub struct MosaicSample {
+    key: str
+    path: str
+    kind: Kind
+}
+
 @derive(Copy, Eq, Show)
 pub enum Screen { Grid, Viewer }
 
@@ -382,6 +390,8 @@ pub struct State {
     columns: Vec<Column> = []
     /// Lengths and item counts read so far for this folder.
     details: Map<str, Detail> = Map.new()
+    /// The photos a folder tile's mosaic shows, by the folder's path.
+    mosaics: Map<str, Vec<MosaicSample>> = Map.new()
     /// Where the open column menu was asked for.
     col_menu: Option<(f32, f32)> = .None
     /// Where view choices are saved.

@@ -659,3 +659,49 @@ test "a_video_sharp_copy_carries_the_video_stamp" {
         }
     }
 }
+
+// A folder tile's samples are the folder's own media, never its folders or other files.
+test "folder_samples_keep_media_and_skip_other_files" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, bondnative.BondSys } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("folder-samples")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        std.sys.write_text(std.path.join(root.clone(), "a.jpg"), "")?
+        std.sys.write_text(std.path.join(root.clone(), "b.mp4"), "")?
+        std.sys.write_text(std.path.join(root.clone(), "notes.txt"), "")?
+        std.sys.Fs.make_dir_all(std.path.join(root.clone(), "album"))?
+        let picked: Vec<bondcore.MosaicSample> = folder_samples(root.clone())
+        assert picked.len() == 2u64
+        for s in picked {
+            assert s.kind is bondcore.Kind.Image | bondcore.Kind.Video
+            assert s.key == bondcore.copy_key(s.path.clone())
+        }
+    }
+}
+
+// A folder of folders only borrows the first subfolder's media, as Fondly's folder thumbnail does.
+test "folder_samples_fall_back_to_the_first_subfolder" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, bondnative.BondSys } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("folder-nested")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let inner: str = std.path.join(root.clone(), "album")
+        std.sys.Fs.make_dir_all(inner.clone())?
+        std.sys.write_text(std.path.join(inner.clone(), "one.jpg"), "")?
+        std.sys.write_text(std.path.join(inner.clone(), "two.jpg"), "")?
+        let picked: Vec<bondcore.MosaicSample> = folder_samples(root.clone())
+        assert picked.len() == 2u64
+        assert picked[0u64].path == std.path.join(inner.clone(), "one.jpg")
+    }
+}
+
+// A folder with nothing to show has no samples, so its tile keeps the plain label.
+test "folder_samples_of_an_empty_folder_are_empty" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, bondnative.BondSys } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("folder-empty")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        std.sys.write_text(std.path.join(root.clone(), "notes.txt"), "")?
+        assert folder_samples(root.clone()).len() == 0u64
+    }
+}

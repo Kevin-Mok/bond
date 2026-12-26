@@ -5,6 +5,19 @@ priv fn pane(x: f32, y: f32, w: f32, h: f32) -> Pane {
     Pane { x: x, y: y, w: w, h: h }
 }
 
+/// One listed file called `name`, of `kind`, taken at second `at`.
+priv fn mosaic_entry(name: str, kind: Kind, at: i64) -> Entry {
+    Entry {
+        path: "/photos/$name",
+        name: name.clone(),
+        kind,
+        mtime: at,
+        taken: at,
+        size: 1u64,
+        created: .None,
+    }
+}
+
 priv fn pane_close(a: Pane, b: Pane) -> bool {
     std.f32.abs(a.x - b.x) < 1.0e-5
         && std.f32.abs(a.y - b.y) < 1.0e-5
@@ -225,4 +238,35 @@ test "nearest_aspect_takes_each_pane" {
     assert pane_close(panes[0], pane(0.0, 0.0, 0.5, 1.0))
     assert pane_close(panes[1], pane(0.5, 0.5, 0.5, 0.5))
     assert pane_close(panes[2], pane(0.5, 0.0, 0.5, 0.5))
+}
+
+// A folder tile shows only photos and clips, spread across the folder's own order.
+test "samples_drop_other_files_and_spread_five" {
+    let listed: Vec<Entry> = Vec.new()
+    for i in 0..10u64 {
+        listed.push(mosaic_entry("shot-${i}.jpg", .Image, 1_700_000_000i64 + i.to_i64()))
+    }
+    let picked: Vec<Entry> = mosaic_samples(listed)
+    assert picked.len() == 5u64
+    assert picked[0u64].name == "shot-0.jpg"
+    assert picked[4u64].name == "shot-9.jpg"
+}
+
+test "samples_skip_folders_and_other_files" {
+    let listed: Vec<Entry> = Vec.new()
+    listed.push(mosaic_entry("album", .Folder, 1_700_000_009i64))
+    listed.push(mosaic_entry("notes.txt", .Other, 1_700_000_008i64))
+    listed.push(mosaic_entry("clip.mp4", .Video, 1_700_000_007i64))
+    listed.push(mosaic_entry("shot.jpg", .Image, 1_700_000_006i64))
+    let picked: Vec<Entry> = mosaic_samples(listed)
+    assert picked.len() == 2u64
+    assert picked[0u64].name == "clip.mp4"
+    assert picked[1u64].name == "shot.jpg"
+}
+
+test "samples_of_a_folder_without_media_are_empty" {
+    let listed: Vec<Entry> = Vec.new()
+    listed.push(mosaic_entry("album", .Folder, 1_700_000_000i64))
+    listed.push(mosaic_entry("notes.txt", .Other, 1_700_000_000i64))
+    assert mosaic_samples(listed).len() == 0u64
 }

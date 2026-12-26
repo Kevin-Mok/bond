@@ -177,3 +177,29 @@ test "a_tile_keeps_its_picture_aspect" {
     assert fit_in_cell(0.0, 0.0, 160.0) == (160.0, 160.0)
     assert fit_in_cell(1600.0, 0.0, 160.0) == (160.0, 160.0)
 }
+
+// A pane covers its box: the picture is scaled until both sides are filled and the rest is cut.
+test "mosaic_cover_fills_the_pane_and_keeps_the_aspect" {
+    let wide: (f32, f32) = cover_size(320.0, 240.0, 100.0, 100.0)
+    assert std.f32.abs(wide.0 - 133.33333) < 0.01
+    assert std.f32.abs(wide.1 - 100.0) < 0.0001
+    let tall: (f32, f32) = cover_size(100.0, 300.0, 100.0, 50.0)
+    assert std.f32.abs(tall.0 - 100.0) < 0.0001
+    assert std.f32.abs(tall.1 - 300.0) < 0.0001
+    let empty: (f32, f32) = cover_size(0.0, 0.0, 40.0, 30.0)
+    assert empty == (40.0, 30.0)
+}
+
+// Half a seam comes off each side that is inside the tile, so neighbouring pictures never touch.
+test "mosaic_panes_keep_half_a_seam_inside_the_tile" {
+    let left: bondcore.Pane = shrink_pane(bondcore.Pane { x: 0.0, y: 0.0, w: 0.5, h: 1.0 })
+    assert std.f32.abs(left.x) < 0.0001
+    assert std.f32.abs(left.y) < 0.0001
+    assert std.f32.abs(left.w - (0.5 - MOSAIC_SEAM * 0.5)) < 0.0001
+    assert std.f32.abs(left.h - 1.0) < 0.0001
+    let inner: bondcore.Pane = shrink_pane(bondcore.Pane { x: 0.4, y: 0.4, w: 0.5, h: 0.5 })
+    assert std.f32.abs(inner.x - (0.4 + MOSAIC_SEAM * 0.5)) < 0.0001
+    assert std.f32.abs(inner.y - (0.4 + MOSAIC_SEAM * 0.5)) < 0.0001
+    assert std.f32.abs(inner.w - (0.5 - MOSAIC_SEAM)) < 0.0001
+    assert std.f32.abs(inner.h - (0.5 - MOSAIC_SEAM)) < 0.0001
+}

@@ -53,6 +53,10 @@ priv struct LoaderState {
     store: Store
     reads: Vec<ReadJob>
     builds: Vec<BuildJob>
+    /// Folder tiles waiting for their sample list, oldest first.
+    folders: Vec<str>
+    /// Finished folder sample lists, with the folder each belongs to.
+    folder_done: Vec<(str, Vec<bondcore.MosaicSample>)>
     done: Vec<PoolReady>
     workers: Vec<LoaderWorker>
     closed: bool
@@ -63,7 +67,7 @@ priv struct LoaderState {
 }
 
 /// The work one worker takes next.
-priv enum LoaderWork { Read { job: ReadJob }, Build { job: BuildJob } }
+priv enum LoaderWork { Read { job: ReadJob }, Build { job: BuildJob }, Folder { dir: str } }
 
 // ---- the copy paths ------------------------------------------------------------
 
@@ -524,6 +528,34 @@ priv fn build_video(src: str, m_file: str, l_file: Option<str>) -> bool needs { 
     true
 }
 
+/// The photos a folder tile shows: its own media, or the first subfolder's media when it holds
+/// none, as Fondly's folder thumbnail does. At most five, spread over the folder's own order.
+pub fn folder_samples(dir: str) -> Vec<bondcore.MosaicSample> needs { std.sys.Fs } {
+    let (folders, files): (Vec<bondcore.Entry>, Vec<bondcore.Entry>) = bondcore.list_with(dir, bondcore.Sort.DateDesc, false)
+    let picked: Vec<bondcore.Entry> = bondcore.mosaic_samples(files)
+    if picked.len() == 0u64 {
+        if folders.len() == 0u64 {
+            return Vec.new()
+        }
+        let (_, inner): (Vec<bondcore.Entry>, Vec<bondcore.Entry>) = bondcore.list_with(folders[0u64].path.clone(), bondcore.Sort.DateDesc, false)
+        return samples_of(bondcore.mosaic_samples(inner))
+    }
+    samples_of(picked)
+}
+
+/// The entries one mosaic shows, with their copy keys worked out once off the UI thread.
+priv fn samples_of(entries: Vec<bondcore.Entry>) -> Vec<bondcore.MosaicSample> {
+    let out: Vec<bondcore.MosaicSample> = Vec.with_capacity(entries.len())
+    for e in entries {
+        out.push(bondcore.MosaicSample {
+            key: bondcore.copy_key(e.path.clone()),
+            path: e.path.clone(),
+            kind: e.kind,
+        })
+    }
+    out
+}
+
 // ---- the public store ---------------------------------------------------------
 
 pub fn Store.new(cache: str, sharp_root: Option<str>) -> Store {
@@ -590,6 +622,8 @@ pub fn Loader.new(store: Store) -> Loader {
             store: store_clone(store),
             reads: Vec.new(),
             builds: Vec.new(),
+            folders: Vec.new(),
+            folder_done: Vec.new(),
             done: Vec.new(),
             workers: Vec.new(),
             closed: false,
@@ -645,6 +679,26 @@ pub fn Loader.build(mut l: Loader, src: str, kind: bondcore.Kind, now_ms: u64) {
     if queued { loader_wake(l) }
 }
 
+/// Queues a folder tile's sample list. The worker lists the folder, never the window thread, and
+/// the answer carries each sample's copy key so the grid never hashes a path while drawing.
+pub fn Loader.folder(mut l: Loader, dir: str) {
+    let queued: bool = std.sync.Shared.with_mutex<LoaderState, bool>(l.state, |mut st| -> bool {
+        for i in 0..st.folders.len() {
+            if st.folders[i] == dir { return false }
+        }
+        st.folders.push(dir.clone())
+        true
+    })
+    if queued { loader_wake(l) }
+}
+
+/// Takes every folder sample list that has finished, in completion order.
+pub fn Loader.samples(mut l: Loader) -> Vec<(str, Vec<bondcore.MosaicSample>)> {
+    std.sync.Shared.with_mutex<LoaderState, Vec<(str, Vec<bondcore.MosaicSample>)>>(l.state, |mut st| -> Vec<(str, Vec<bondcore.MosaicSample>)> {
+        std.mem.take(mut st.folder_done)
+    })
+}
+
 /// Takes every copy read that has finished, in completion order.
 pub fn Loader.pump(mut l: Loader) -> Vec<PoolReady> {
     std.sync.Shared.with_mutex<LoaderState, Vec<PoolReady>>(l.state, |mut st| -> Vec<PoolReady> {
@@ -660,6 +714,7 @@ pub fn Loader.close(move l: Loader) {
         st.closed = true
         st.reads = Vec.new()
         st.builds = Vec.new()
+        st.folders = Vec.new()
         let all: Vec<LoaderWorker> = std.mem.take(mut st.workers)
         for i in 0..all.len() {
             let _ = std.sync.Sink.try_send<u8>(all[i].sink, LOADER_WAKE)
@@ -751,6 +806,14 @@ priv fn loader_take(l: Loader) -> Option<LoaderWork> {
                 return .Some(LoaderWork.Read { job })
             }
         }
+        if st.folders.len() > 0u64 {
+            let dir: str = try {
+                std.Vec.remove<str>(mut st.folders, 0u64)?
+            } catch {
+                std.NotFound { .. } => return .None,
+            }
+            return .Some(LoaderWork.Folder { dir })
+        }
         if st.builds.len() > 0u64 && st.bl_running < LOADER_BL_SLOTS {
             let job: BuildJob = try {
                 std.Vec.remove<BuildJob>(mut st.builds, 0u64)?
@@ -791,6 +854,13 @@ priv fn loader_run(l: Loader, move work: LoaderWork) needs { std.sys.Fs, std.sys
             let _ = Store.build(store, job.src, job.kind)
             std.sync.Shared.with_mutex<LoaderState, ()>(l.state, |mut st| {
                 if st.bl_running > 0u64 { st.bl_running = st.bl_running - 1u64 }
+            })
+            loader_wake(l)
+        },
+        LoaderWork.Folder { dir } => {
+            let samples: Vec<bondcore.MosaicSample> = folder_samples(dir.clone())
+            std.sync.Shared.with_mutex<LoaderState, ()>(l.state, |mut st| {
+                st.folder_done.push((dir.clone(), samples))
             })
             loader_wake(l)
         },
