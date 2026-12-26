@@ -94,6 +94,8 @@ Goal: port all of Fondly to Blood, with zoom that never waits for a thumbnail an
 - Remaining on the UI thread: budgeted `Fs.stat` metadata probes (`APP_LOOKUPS` per frame) and the copy metadata headers the pool already needs; no copy file's content is read there.
 - Open risk from this card: the page chain's block mapping is nearest-sampled per level, so a 1024 page built from one 1600 px level shows blocks picked across the level rather than a true resample. It keeps the old arithmetic; `viewer-full` and the zoom bench must judge it before DC5.
 - Gaps carried: EXIF orientation is read by no one yet, so copies of rotated phone photos are unrotated; `--cache` tree building; a `.bl` is not built when a sharp root is configured after a `.bm` already exists; the 2-slot cap is not pinned by a test; no background bookmark check; `app/app.blood` is over 1,000 lines and should split when `scenes-bench` lands.
+- Card 4 split, because a view holds `State` by read borrow and `Action` had no way to set a cell size, run a drag box or start a drag out of the app. New cards `grid-actions` (core) and `grid-chrome` (drawing); plan row and checklist updated.
+- Card 4a `grid-actions` — PASS — `prompts/bond-grid-actions.md`. `Action.SetCell(f32, u64)`, `DragBoxBegin((f32,f32), bool, Geo)`, `DragBoxTo`, `DragBoxEnd(bool)`, `DragOut(u64)`; `Effect.DragFiles { paths }`. `apply` calls `core/marquee.blood` and `drag_paths` sends the marks when the dragged entry is marked, else only it. `app/app.blood` hands them to `Window.drag_files`. `Geo` gained `Show` because `Action` derives it. 8 new apply-level tests, `PASS core/state.blood 18 tests`, suite 396, `blood build bond.main` 0. Merged `71f5182`. No other file needed an exhaustive-match arm; `SetCell` does not clamp, the slider does.
 
 ## Evidence and Failed Attempts
 - DC1 — met — `git ls-files --error-unmatch plans/bond.md prompts/bond-card.md` → both listed — commit `30051ff`
@@ -139,7 +141,7 @@ Goal: port all of Fondly to Blood, with zoom that never waits for a thumbnail an
 - For DC6 only: bvid's quit bug, owned by session `bvid-video-player-terminal`.
 
 ## Ordered Next Actions
-1. Owner: Claude — Action: join stage 3 card 4 `grid-chrome` (`app/grid.blood`): top bar, zoom slider, tile menus, marquees, mosaics, drag-out, selection chrome, tile aspect from `Pool.size`, and a background bookmark check — Expected: `scripts/check app/grid.blood N` and a screenshot review — Stop if: 0.0.22 cannot express a needed binding
-2. Owner: Claude — Action: `viewer-full`, `app-video`, `scenes-bench`, then plan step 7 `install` (`scripts/install [--uninstall] [--portal]`, `packaging/bond.desktop`) so `bond` is a command — Expected: `bond --help` runs from `PATH` — Stop if: the portal chain needs a decision from Kevin
+1. Owner: Claude — Action: join stage 3 card 4b `grid-chrome` (`app/grid.blood`): top bar, zoom slider, tile chrome from `Pool.size`, drag box, drag-out; brief `prompts/bond-join-grid.md` — Expected: `scripts/check app/grid.blood 12` plus a `:1` screenshot review — Stop if: 0.0.22 refuses `on_input` and `on_drag` on one node
+2. Owner: Claude — Action: `folder-mosaic`, `viewer-full`, `app-video`, `scenes-bench`, then plan step 7 `install` (`scripts/install [--uninstall] [--portal]`, `packaging/bond.desktop`) so `bond` is a command — Expected: `bond --help` runs from `PATH` — Stop if: the portal chain needs a decision from Kevin
 3. Owner: Claude — Action: plan Verification 1-8 with evidence in `checks.md` and the plan Progress — Expected: DC5, DC6 and DC7 answered — Stop if: the zoom bench or the video gate fails twice
 4. Owner: Kevin — Action: try `bond` for a day beside Fondly before it becomes the default (Verification 8)
