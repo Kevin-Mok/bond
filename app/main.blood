@@ -1,4 +1,13 @@
-/// The window entry point belongs here; `bootstrap-contract` and the join step add it.
+/// `bond`: the photo and folder window. The program body lives in `app/app.blood`; this file only
+/// provides the host's layers and hands over. `std.sys.Host` is every machine layer the app
+/// touches (files, clock, processes, environment, standard streams), `std.tasks.PoolTasks` the
+/// loader's four workers, `ui.WindowHost` the window, and `bondnative.BondSys` the C decoder.
 namespace bond
 
-pub const PRESENT: bool = true
+pub fn main() -> u8 {
+    provide {
+        std.sys.Host, std.tasks.PoolTasks, ui.WindowHost, bondnative.BondSys
+    } {
+        bond.run()
+    }
+}

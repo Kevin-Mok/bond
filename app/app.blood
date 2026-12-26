@@ -1,0 +1,1128 @@
+/// The Bond window: arguments, preferences, the listing, the key and action loop, the effects and
+/// the copy pipeline. Ported from Fondly's `src/main.rs` (`parse_args`, `startup`, the draw and the
+/// window loop), with everything the user can see or change left to `bondcore`.
+///
+/// The loop is `ui.Scene`'s, as `app/spike_video.blood` runs it, rather than `ui.app.Runner`'s:
+/// `Runner` only hears keys as messages through `View.key`/`View.on_input` bindings, so it cannot
+/// hand `bondcore.on_key` every `EV_KEY` and `EV_TEXT` with its modifiers. The scene's
+/// `poll_inputs_with` returns the host's raw events, and the engine's own `mac_key`/`mac_mods`
+/// decoders turn them into a `bondcore.KeyPress` — the same wire codes the X11 host sends.
+namespace bond
+
+/// The window's title when this window is not a picker.
+pub const APP_TITLE: str = "Bond"
+/// The window's opening size and the smallest it may be, in points.
+pub const WIN_W: f32 = 1200.0
+pub const WIN_H: f32 = 800.0
+pub const WIN_MIN_W: f32 = 520.0
+pub const WIN_MIN_H: f32 = 380.0
+/// The cell side a grid starts with, as `state.rs`'s `GRID_DEFAULT_CELL`.
+priv const APP_DEFAULT_CELL: f32 = 160.0
+/// How many raw host events one poll may return.
+priv const APP_EVENTS: u64 = 64u64
+/// How many copy files one frame may look for on disk.
+priv const APP_LOOKUPS: u64 = 64u64
+/// How many copies the loader is asked to read in one frame.
+priv const APP_JOBS: u64 = 4u64
+/// The bytes of copy one frame may upload, from the Design.
+priv const APP_UPLOAD_BUDGET: u64 = 8u64 * 1024u64 * 1024u64
+/// The longest the loop sleeps between frames when nothing happened.
+priv const APP_IDLE_MS: u64 = 4u64
+/// How long a frame waits for host input, in milliseconds.
+priv const APP_POLL_MS: u64 = 0u64
+/// `ui.engine.EV_KEY`: a non-printing key went down in a window that has focus.
+priv const APP_EV_KEY: u32 = 7u32
+/// `ui.engine.EV_TEXT`: a printable key, with its Unicode scalar in `b`.
+priv const APP_EV_TEXT: u32 = 8u32
+
+/// The saved view choices' name, for a window and for a picker.
+priv const PREFS_VIEW: str = "view"
+priv const PREFS_PICKER: str = "picker-view"
+/// The sharp folder's configuration file, under the configuration folder.
+priv const CONFIG_NAME: str = "bond/config"
+
+/// What the command line asked for.
+pub struct Args {
+    help: bool = false
+    /// `--cache`, which lands in a later card.
+    cache: bool = false
+    pick: Option<bondcore.Pick> = .None
+    path: Option<str> = .None
+    /// Why the arguments were refused.
+    bad: str = ""
+}
+
+/// The sharp copies' configuration, from `bond/config`. A missing file or line means no sharp
+/// copies.
+pub struct SharpConfig {
+    sharp_dir: Option<str> = .None
+    sharp_cap_gb: Option<u64> = .None
+}
+
+/// Where a window starts: the folder, the folder a file came from, the file to select, the
+/// screen and the listing it found.
+pub struct Start {
+    dir: str
+    root: Option<str> = .None
+    file: Option<str> = .None
+    screen: bondcore.Screen = .Grid
+    selected: u64 = 0u64
+    subdirs: Vec<str> = []
+    entries: Vec<bondcore.Entry> = []
+}
+
+/// Why a window could not start, as `bond: <text>`.
+pub struct StartError { text: str }
+
+/// The listing a frame hashed its copy keys from, so a frame that changed nothing does not hash
+/// the folder again.
+@derive(Eq)
+priv struct KeyStamp { dir: str, len: u64, sort: bondcore.Sort, folders: bool, hidden: bool }
+
+/// What the app knows about the copy files on disk: 1 there, 2 missing, and absent unknown.
+priv struct Copies { seen: Map<str, u8> }
+
+/// How many more copy files one frame may look for.
+@derive(Copy)
+priv struct Lookup { left: u64 }
+
+/// What one frame's copy work did.
+@derive(Copy)
+priv struct FrameOut { builds: bool, uploaded: u64 }
+
+// ---- the command line ---------------------------------------------------------
+
+/// Reads the arguments: `bond [PATH]`, `bond --help` and `bond --pick MODE --out FILE ...`.
+/// A path comes before the first flag; every other flag after the first `-` belongs to the scenes
+/// and the bench, and is ignored this card. `--cache` is refused because its card is not here yet.
+pub fn parse_args(args: [str]) -> Args {
+    let out: Args = Args {}
+    if args.len() == 0u64 {
+        return out
+    }
+    let first: str = args[0u64].clone()
+    if first == "--help" || first == "-h" {
+        out.help = true
+        return out
+    }
+    if first == "--cache" {
+        out.cache = true
+        return out
+    }
+    if first == "--pick" {
+        match try bondcore.parse_pick(args[1u64..]) {
+            .Ok(pick) => out.pick = .Some(pick),
+            .Err(e) => out.bad = e.text.clone(),
+        }
+        return out
+    }
+    let split: u64 = 0u64
+    while split < args.len() && !args[split].starts_with("-") {
+        split = split + 1u64
+    }
+    if split > 1u64 {
+        out.bad = "unexpected argument `${args[1u64]}`"
+    } else if split == 1u64 {
+        out.path = .Some(args[0u64].clone())
+    }
+    out
+}
+
+/// The lines `bond --help` prints.
+pub fn help_lines() -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    out.push("usage: bond [PATH]")
+    out.push("       bond --help")
+    out.push("       bond --pick open|save|dir --out FILE [--multiple] [--dir DIR] [--name NAME]")
+    out.push("                 [--title TITLE] [--accept LABEL] [--filter LABEL<TAB>GLOB;GLOB]")
+    out.push("                 [--filter-index N] [--mode MODE]")
+    out.push("")
+    out.push("PATH is a folder to list, or a photo to open in its folder. No PATH lists this folder.")
+    out.push("BOND_SMOKE=MS runs the window for MS milliseconds and prints one line to stderr.")
+    out
+}
+
+// ---- the places a window reads its settings from ------------------------------
+
+/// `$HOME`, or `/` when the environment names none.
+pub fn home_dir() -> str needs { std.sys.Env } {
+    match std.sys.Env.var_non_empty("HOME") {
+        .Some(home) => home,
+        .None => "/",
+    }
+}
+
+/// The folder a `XDG_*` variable names, or the one under `$HOME`.
+priv fn xdg_dir(name: str, under_home: str) -> str needs { std.sys.Env } {
+    match std.sys.Env.var_non_empty(name) {
+        .Some(dir) => dir,
+        .None => std.path.join(home_dir(), under_home),
+    }
+}
+
+/// `$XDG_STATE_HOME/bond/view`, or `$HOME/.local/state/bond/view`; `picker-view` for a picker.
+pub fn prefs_path(picking: bool) -> Option<str> needs { std.sys.Env } {
+    let state: str = xdg_dir("XDG_STATE_HOME", ".local/state")
+    let name: str = if picking { PREFS_PICKER } else { PREFS_VIEW }
+    .Some(std.path.join(std.path.join(state, "bond"), name))
+}
+
+/// The folder the medium copies live in: `$XDG_CACHE_HOME/bond`, or `$HOME/.cache/bond`.
+pub fn cache_dir() -> str needs { std.sys.Env } {
+    std.path.join(xdg_dir("XDG_CACHE_HOME", ".cache"), "bond")
+}
+
+/// The view choices a window starts with when none are saved: a picker is a list sorted by
+/// change, every other window a grid sorted by date, with previews and the list's columns.
+pub fn default_prefs(picking: bool) -> bondcore.Prefs {
+    bondcore.Prefs {
+        layout: if picking { .List } else { .Grid },
+        thumbs: true,
+        sort: if picking { .ModifiedDesc } else { .DateDesc },
+        columns: menu_columns(),
+    }
+}
+
+/// `sharp_dir=` and `sharp_cap_gb=` lines, from `bond/config`. An unknown line is left out.
+pub fn parse_config(text: str) -> SharpConfig {
+    let out: SharpConfig = SharpConfig {}
+    for line in text.lines() {
+        let pair: std.text.Pair = std.text.split_once(line, "=") ?? continue
+        let key: str = pair.before.clone()
+        let value: str = pair.after.clone()
+        if key == "sharp_dir" {
+            out.sharp_dir = .Some(value.trim())
+        } else if key == "sharp_cap_gb" {
+            let gb: Option<u64> = try std.text.parse_u64(value.trim())
+            match gb {
+                .Some(size) => out.sharp_cap_gb = .Some(size),
+                .None => (),
+            }
+        }
+    }
+    out
+}
+
+/// Reads `bond/config` under the configuration folder. A missing file is not an error.
+pub fn sharp_config() -> SharpConfig needs { std.sys.Fs, std.sys.Env } {
+    let path: str = std.path.join(xdg_dir("XDG_CONFIG_HOME", ".config"), CONFIG_NAME)
+    let text: str = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => return SharpConfig {}
+        std.Malformed { .. } => return SharpConfig {}
+    }
+    parse_config(text)
+}
+
+// ---- the copy files on disk ---------------------------------------------------
+
+/// The copy file one class reads: `.bm` for S and M, `.bl` for K1 and K2, none for the original.
+pub fn class_file(store: Store, key: str, c: bondcore.Class) -> Option<str> {
+    match c {
+        .S | .M => .Some(Store.m_file(store, key)),
+        .K1 | .K2 => Store.l_file(store, key),
+        .Full => .None,
+    }
+}
+
+/// The long edge a class draws up to, for `Window.upload_bc7`'s page.
+pub fn upload_edge(c: bondcore.Class) -> u32 {
+    match c {
+        .S => 128u32,
+        .M => 512u32,
+        .K1 => 1024u32,
+        .K2 => 2048u32,
+        .Full => 0u32,
+    }
+}
+
+/// 1 when the copy file is on disk, 2 when it is not, and 0 while the frame's lookups are spent.
+/// A file seen once keeps its answer until the listing changes.
+priv fn copies_state(mut copies: Copies, store: Store, key: str, c: bondcore.Class, mut budget: Lookup) -> u8 needs { std.sys.Fs } {
+    let path: str = match class_file(store, key, c) {
+        .Some(path) => path,
+        .None => return 2u8,
+    }
+    // A copy once seen on disk stays: only the listing can make it stale. A missing one is looked
+    // for again each frame, because a background build may have just written it.
+    match copies.seen.lookup(path.clone()) {
+        .Some(1u8) => 1u8,
+        .Some(_) | .None => {
+            if budget.left == 0u64 {
+                return 0u8
+            }
+            budget.left = budget.left - 1u64
+            let there: bool = try {
+                let _: std.sys.Stat = std.sys.Fs.stat(path)?
+                true
+            } catch {
+                std.sys.IoError { .. } => false,
+            }
+            let state: u8 = if there { 1u8 } else { 2u8 }
+            copies.seen.insert(path, state)
+            state
+        },
+    }
+}
+
+// ---- starting -----------------------------------------------------------------
+
+/// The last part of a path, or nothing.
+pub fn last_part(path: str) -> Option<str> {
+    let name: str = std.path.file_name_in(std.path.host_flavor(), path) ?? return .None
+    .Some(name)
+}
+
+/// Works out where a window starts: a folder lists itself, a file opens its own folder with that
+/// file selected and, unless it is some other kind of file, the viewer; no path lists the current
+/// folder. `sort` lists the folder as the saved preferences sort it.
+pub fn find_start(path: Option<str>, sort: bondcore.Sort) -> Start needs { std.sys.Fs } fails { StartError } {
+    let given: str = match path.clone() {
+        .Some(given) => given.clone(),
+        .None => ".",
+    }
+    let absolute: str = try {
+        std.path.resolve(given.clone())?
+    } catch {
+        std.sys.IoError { kind, .. } => fail StartError { text: "$given: ${std.sys.IoKind.message(kind)}" },
+    }
+    let st: std.sys.Stat = try {
+        std.sys.Fs.stat(absolute.clone())?
+    } catch {
+        std.sys.IoError { kind, .. } => fail StartError { text: "$given: ${std.sys.IoKind.message(kind)}" },
+    }
+    let dir: str = absolute.clone()
+    let file: Option<str> = .None
+    if !(st.kind is std.sys.FileKind.Dir) {
+        // Keep the given file name, so it still matches an entry in its folder.
+        let name: str = last_part(given.clone()) ?? fail StartError { text: "$given: not a file name" }
+        let parent: str = try {
+            std.path.parent(absolute.clone())?
+        } catch {
+            std.NotFound { .. } => fail StartError { text: "$given: not a file path" },
+        }
+        dir = parent
+        file = .Some(std.path.join(dir.clone(), name))
+    }
+    let (folders, files) = bondcore.list_with(dir.clone(), sort, false)
+    let subdirs: Vec<str> = Vec.with_capacity(folders.len())
+    for i in 0..folders.len() {
+        subdirs.push(folders[i].path.clone())
+    }
+    let entries: Vec<bondcore.Entry> = bondcore.shown_entries(true, folders, files)
+    let root: Option<str> = match path {
+        .Some(_) => .Some(dir.clone()),
+        .None => .None,
+    }
+    let selected: u64 = 0u64
+    let screen: bondcore.Screen = .Grid
+    match file.clone() {
+        .Some(file) => {
+            let at: u64 = 0u64
+            while at < entries.len() {
+                if entries[at].path == file {
+                    selected = at
+                    if !(entries[at].kind is bondcore.Kind.Other) {
+                        screen = .Viewer
+                    }
+                    break
+                }
+                at = at + 1u64
+            }
+        },
+        .None => (),
+    }
+    Start { dir, root, file, screen, selected, subdirs, entries }
+}
+
+/// The folder a picker opens on: the one it was asked for, else `$HOME/Downloads` when that is a
+/// readable folder, else `$HOME`.
+pub fn pick_dir(asked: Option<str>, home: str) -> str needs { std.sys.Fs } {
+    match asked {
+        .Some(dir) => {
+            if readable_dir(dir.clone()) {
+                return dir.clone()
+            }
+        },
+        .None => (),
+    }
+    let downloads: str = std.path.join(home.clone(), "Downloads")
+    if readable_dir(downloads.clone()) {
+        return downloads
+    }
+    home.clone()
+}
+
+/// True when `dir` can be listed.
+priv fn readable_dir(dir: str) -> bool needs { std.sys.Fs } {
+    match try std.sys.Fs.list(dir) {
+        .Ok(_) => true,
+        .Err(_) => false,
+    }
+}
+
+/// The state a window starts with, from its start and the saved view choices. A picker sets itself
+/// up as the app's file picker and lists the folder again, so its filters take effect; a window
+/// keeps the folder it found. `SavePrefs` keeps this file, and `BOND_SMOKE` runs pass none.
+pub fn start_state(start: Start, prefs: bondcore.Prefs, prefs_file: Option<str>, move bookmarks: Vec<(str, str)>, pick: Option<bondcore.Pick>) -> bondcore.State needs { std.sys.Fs } {
+    let state: bondcore.State = bondcore.State {
+        root: start.root.clone(),
+        dir: start.dir.clone(),
+        subdirs: start.subdirs.clone(),
+        history: Vec.new(),
+        history_at: 0u64,
+        entries: start.entries.clone(),
+        bookmarks,
+        sort: prefs.sort,
+        show_folders: true,
+        selected: start.selected,
+        screen: start.screen,
+        cell: APP_DEFAULT_CELL,
+        visible: (0u64, 0u64),
+        win: (WIN_W, WIN_H),
+        scale: 1.0,
+        view: bondcore.PhotoView { zoom: 1.0, pan: (0.0, 0.0), quarter_turns: 0 },
+        layout: prefs.layout,
+        list_thumbs: prefs.thumbs,
+        columns: prefs.columns.clone(),
+        prefs_file: prefs_file.clone(),
+        pick: pick.clone(),
+    }
+    state.history.push(start.dir.clone())
+    state.history_at = 0u64
+    match pick.clone() {
+        .Some(p) => {
+            // The picker's window has no root of its own: it lists whatever it was asked for.
+            state.root = .None
+            bondcore.pick_begin(mut state, p)
+            let _ = bondcore.apply(mut state, .Rescan, 0u64)
+        },
+        .None => (),
+    }
+    bondcore.set_prefs(mut state, prefs)
+    state
+}
+
+// ---- the window ---------------------------------------------------------------
+
+/// The error line, drawn last so it sits over the bars and the dialogs.
+priv fn draw_error(msg: str, mut v: ui.View<bondcore.Action>) {
+    let panel: ui.StyleId = v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(0x3au8, 0x1cu8, 0x1cu8, 0.96)),
+        border_w: 1.0,
+        border: .Some(ui.Color.srgb(0xffu8, 0x6bu8, 0x6bu8, 1.0)),
+        radius: 6.0,
+        pad: ui.Insets.xy(12.0, 8.0),
+    })
+    let ink: ui.StyleId = v.style(ui.Style {
+        color: .Some(ui.Color.srgb(0xffu8, 0xe0u8, 0xe0u8, 1.0)),
+        font: ui.Font.sized(12.0, ui.FACE_REGULAR),
+    })
+    v.col("error-layer", ui.Box.fill(), |mut v| {
+        v.spacer("error-gap", .Fill, .Fill)
+        v.row("error-toast", ui.Box {
+            w: .Fill,
+            h: .Hug,
+            pad: ui.Insets.all(GRID_GAP),
+            justify: .Center,
+        }, |mut v| {
+            v.col("error-panel", ui.Box {
+                w: .Hug,
+                h: .Hug,
+                style: panel,
+            }, |mut v| {
+                v.text("error-text", msg, ink)
+            })
+        })
+    })
+}
+
+/// The window: the grid or the viewer, the sidebar and the status bar, the picker's own bar, the
+/// dialogs and, last, the error line. The dialogs, the menus and the pick bar are their cards'.
+pub fn app_view(s: bondcore.State, p: Pool, mut v: ui.View<bondcore.Action>) needs { std.sys.Clock } {
+    v.stack("app-root", ui.Box.fill(), |mut v| {
+        if s.screen is bondcore.Screen.Viewer {
+            viewer_view(s, p, mut v)
+        } else {
+            v.row("grid-screen", ui.Box {
+                w: .Fill,
+                h: .Fill,
+                min_w: 0.0,
+                min_h: 0.0,
+                gap: 0.0,
+            }, |mut v| {
+                if s.sidebar {
+                    sidebar(s, mut v)
+                }
+                v.col("grid-pane", ui.Box {
+                    w: .Fill,
+                    h: .Fill,
+                    min_w: 0.0,
+                    min_h: 0.0,
+                    gap: 0.0,
+                }, |mut v| {
+                    match s.layout {
+                        .Grid => grid_view(s, p, mut v),
+                        .List => list_view(s, p, mut v),
+                    }
+                    if s.pick.is_none() {
+                        statusbar(s, mut v)
+                    }
+                })
+            })
+        }
+        match s.pick.clone() {
+            // The pick bar mounts at the root, so its Replace question is not clipped.
+            .Some(pick) => pickbar(s, pick, mut v),
+            .None => (),
+        }
+        dialogs(s, mut v)
+        match s.error.clone() {
+            .Some(msg) => {
+                if msg.len > 0u64 {
+                    draw_error(msg, mut v)
+                }
+            },
+            .None => (),
+        }
+    })
+}
+
+/// Copies the window's own size and desktop scale into the state, so the layout, the tiles and
+/// the viewer's requests use the points the window really has. The scale is the host's
+/// `Xft.dpi` reading; a host that reports no display keeps 1.0.
+fn window_geometry(mut s: bondcore.State, sh: ui.Window) -> bool needs { ui.WindowHost } {
+    let moved: bool = false
+    let scale: f32 = match ui.Window.window_display(sh) {
+        .Some(display) => if display.scale > 0.0 { display.scale } else { 1.0 },
+        .None => 1.0,
+    }
+    let px: ui.PixelSize = ui.Window.pixel_size(sh)
+    if px.w > 0u32 && px.h > 0u32 {
+        let w: f32 = px.w.to_f32() / scale
+        let h: f32 = px.h.to_f32() / scale
+        if std.f32.abs(s.win.0 - w) > 0.5 || std.f32.abs(s.win.1 - h) > 0.5 {
+            s.win = (w, h)
+            moved = true
+        }
+    }
+    if std.f32.abs(s.scale - scale) > 0.0001 {
+        s.scale = scale
+        moved = true
+    }
+    moved
+}
+
+// ---- keys, effects and the copy pipeline --------------------------------------
+
+/// One key press from the host's own event, through the engine's wire decoders.
+pub fn key_press(e: ui.engine.HostEvent) -> Option<bondcore.KeyPress> {
+    let code: i32 = if e.kind == APP_EV_KEY {
+        e.a
+    } else if e.kind == APP_EV_TEXT {
+        e.b
+    } else {
+        return .None
+    }
+    if code <= 0 {
+        return .None
+    }
+    let key: ui.KeyIn = ui.engine.mac_key(code)
+    let mods: ui.Mods = ui.engine.mac_mods(e.mods)
+    let pressed: bondcore.Key = match key {
+        .Char { ch } => bondcore.Key.Char { text: std.text.from_scalar(ch) },
+        .Space => bondcore.Key.Char { text: " " },
+        .Enter => bondcore.Key.Enter,
+        .Escape => bondcore.Key.Escape,
+        .Backspace => bondcore.Key.Backspace,
+        .Delete => bondcore.Key.Delete,
+        .Left => bondcore.Key.Left,
+        .Right => bondcore.Key.Right,
+        .Up => bondcore.Key.Up,
+        .Down => bondcore.Key.Down,
+        .Home => bondcore.Key.Home,
+        .End => bondcore.Key.End,
+        .PageUp => bondcore.Key.PageUp,
+        .PageDown => bondcore.Key.PageDown,
+        .F { n } => bondcore.Key.F { n },
+        // Tab and a hotkey have no rule in `bondcore`'s keys.
+        .Tab | .Hotkey { .. } => return .None,
+    }
+    // Linux and Windows report Ctrl as the Cmd bit, so this window's Ctrl is `mods.cmd` there.
+    .Some(bondcore.KeyPress { key: pressed, ctrl: mods.cmd, shift: mods.shift, alt: mods.opt })
+}
+
+/// The first line of a failed command's own message, or nothing when it said nothing.
+pub fn trash_error(stderr: str) -> str {
+    for line in stderr.lines() {
+        let trimmed: str = line.trim()
+        if trimmed.len > 0u64 {
+            return trimmed
+        }
+    }
+    ""
+}
+
+/// `gio trash -- PATH...`, answered with the command's own failure text.
+fn trash_paths(paths: Vec<str>) -> str needs { std.sys.Process } {
+    let cmd: std.sys.Command = std.sys.Command {
+        program: "gio",
+        args: Vec.new(),
+        cwd: "",
+        stdout: std.sys.Stream.Null,
+        stderr: std.sys.Stream.Capture,
+        timeout_ns: 0u64,
+    }
+    cmd.args.push("trash")
+    cmd.args.push("--")
+    for path in paths {
+        cmd.args.push(path.clone())
+    }
+    try {
+        let _: std.sys.Output = std.sys.Process.run(cmd)?
+        ""
+    } catch {
+        std.sys.Nonzero { output } => trash_error(output.stderr.clone()),
+        std.sys.IoError { kind, .. } => std.sys.IoKind.message(kind),
+    }
+}
+
+/// `xdg-open PATH`, and whether the program started.
+fn open_file(path: str) -> bool needs { std.sys.Process } {
+    let cmd: std.sys.Command = std.sys.Command {
+        program: "xdg-open",
+        args: Vec.new(),
+        cwd: "",
+        stdout: std.sys.Stream.Null,
+        stderr: std.sys.Stream.Null,
+        timeout_ns: 0u64,
+    }
+    cmd.args.push(path.clone())
+    try {
+        let _: std.sys.Output = std.sys.Process.run(cmd)?
+        true
+    } catch {
+        std.sys.Nonzero { .. } => false,
+        std.sys.IoError { .. } => false,
+    }
+}
+
+/// A copy file's levels and their bytes, in one read: the header's level chain, smallest first.
+pub struct CopyBody {
+    levels: Vec<bondcore.Level>
+    starts: Vec<u64>
+    body: std.bytes.Bytes
+}
+
+/// Reads the whole level chain of `path`. An unreadable or foreign file gives no levels.
+fn copy_body(path: str) -> CopyBody needs { std.sys.Fs } {
+    let none: CopyBody = CopyBody {
+        levels: Vec.new(),
+        starts: Vec.new(),
+        body: std.bytes.Bytes.new(),
+    }
+    let fd: std.os.Fd = try { std.sys.Fs.open(path, std.sys.OpenHow.Read)? } catch {
+        std.sys.IoError { .. } => return none,
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+    let head: std.bytes.Bytes = std.bytes.Bytes.with_capacity(64u64)
+    let got: u64 = try { std.sys.Fs.read_at(fd, 0u64, 64u64, mut head)? } catch {
+        std.sys.IoError { .. } => return none,
+    }
+    if got < 64u64 {
+        return none
+    }
+    let header: bondcore.CopyHeader = bondcore.read_header(head.view_of()) ?? return none
+    let levels: Vec<bondcore.Level> = bondcore.levels(header.width, header.height, header.last_edge)
+    let starts: Vec<u64> = Vec.with_capacity(levels.len())
+    let total: u64 = 0u64
+    for level in levels {
+        starts.push(total)
+        total = total + bondcore.level_bytes(level.w, level.h)
+    }
+    let body: std.bytes.Bytes = std.bytes.Bytes.with_capacity(total)
+    let read: u64 = try { std.sys.Fs.read_at(fd, 64u64, total, mut body)? } catch {
+        std.sys.IoError { .. } => return none,
+    }
+    if read < total {
+        return none
+    }
+    CopyBody { levels, starts, body }
+}
+
+/// The long edge of a level.
+fn level_span(level: bondcore.Level) -> u32 {
+    std.num.max(level.w, level.h)
+}
+
+/// The level whose long edge is nearest `span`, the larger one when two are equally near.
+fn nearest_level(levels: [bondcore.Level], span: u32) -> Option<u64> {
+    let best: Option<u64> = .None
+    let gap: u32 = 0u32
+    for i in 0..levels.len() {
+        let at_span: u32 = level_span(levels[i])
+        let here: u32 = if at_span >= span { at_span - span } else { span - at_span }
+        if best is .None || here < gap || (here == gap && at_span >= span) {
+            best = .Some(i)
+            gap = here
+        }
+    }
+    best
+}
+
+/// The square mip chain a BC7 page takes for a copy file: levels 4 px up to `edge`, smallest
+/// first, each level the copy's nearest level laid over the square by whole BC7 blocks.
+///
+/// The page holds square mipmapped pages while a copy file stores the picture's own levels, so
+/// this lays each level's blocks across the square page level here. A photo whose aspect is not
+/// square fills the page the way a tile fills its cell: `grid-chrome` and `viewer-full` take the
+/// aspect from the level size.
+fn page_chain(path: str, edge: u32) -> Vec<u8> needs { std.sys.Fs } {
+    let body: CopyBody = copy_body(path)
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    if body.levels.len() == 0u64 || edge < 4u32 {
+        return Vec.new()
+    }
+    // The class edge's own level is the chain's top; smaller page levels halve its long edge.
+    let top: u64 = match nearest_level(body.levels.view_of(), edge) {
+        .Some(at) => at,
+        .None => return Vec.new(),
+    }
+    let top_span: u32 = level_span(body.levels[top])
+    let all: [u8] = body.body.view_of()
+    let mips: u32 = 1u32
+    let dim: u32 = 4u32
+    while dim < edge {
+        dim = dim * 2u32
+        mips = mips + 1u32
+    }
+    for i in 0..mips {
+        let page_dim: u32 = 4u32 << i.to_u8()
+        let blocks: u32 = page_dim / 4u32
+        // The page level this far down shows this far down the picture.
+        let want: u32 = std.num.max(top_span >> (mips - 1u32 - i), 1u32)
+        let at: u64 = nearest_level(body.levels.view_of(), want) ?? top
+        let level: bondcore.Level = body.levels[at]
+        let cols: u32 = (level.w + 3u32) / 4u32
+        let rows: u32 = (level.h + 3u32) / 4u32
+        let src: u64 = body.starts[at]
+        let src_row: u64 = cols.to_u64() * 16u64
+        for r in 0..blocks {
+            let from_row: u32 = r * rows / blocks
+            for c in 0..blocks {
+                let from_col: u32 = c * cols / blocks
+                let first: u64 = src + from_row.to_u64() * src_row + from_col.to_u64() * 16u64
+                let last: u64 = first + 16u64
+                if last <= body.body.len() {
+                    out.push_bytes(all[first..last])
+                }
+            }
+        }
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// The one line a `BOND_SMOKE` run prints.
+pub fn smoke_line(dir: str, entries: u64, uploaded: u64) -> str {
+    "bond smoke dir=$dir entries=$entries uploaded=$uploaded"
+}
+
+/// The rows a span of entries covers at `cols` across.
+pub fn look_rows(cols: u64, first: u64, last: u64) -> u64 {
+    if cols == 0u64 || last <= first {
+        return 0u64
+    }
+    (last - first + cols - 1u64) / cols
+}
+
+/// The copy keys of the folder, for the pool and the loader. Hashed once per listing.
+fn copy_keys(entries: [bondcore.Entry]) -> Vec<str> {
+    let keys: Vec<str> = Vec.with_capacity(entries.len())
+    for entry in entries {
+        keys.push(bondcore.copy_key(entry.path.clone()))
+    }
+    keys
+}
+
+/// The stamp of a listing, so the copy keys are hashed again only when the folder changed.
+fn key_stamp(s: bondcore.State) -> KeyStamp {
+    KeyStamp { dir: s.dir.clone(), len: s.entries.len(), sort: s.sort, folders: s.show_folders, hidden: s.show_hidden }
+}
+
+/// One frame of the copy pipeline: ask the loader to build the copies the screen is waiting for,
+/// ask it to read the ones already on disk, take what it finished, and upload what the pool holds
+/// ready. Only the files on screen are built, never the whole folder.
+fn frame_work(mut s: bondcore.State, mut pool: Pool, store: Store, mut copies: Copies, mut work: Loader, mut sh: ui.Window, keys: [str], now_ms: u64) -> FrameOut needs { std.sys.Fs, std.sys.Clock, ui.WindowHost } {
+    let len: u64 = s.entries.len()
+    let cols: u64 = std.num.max(s.cols, 1u64)
+    let look: bondcore.Look = bondcore.Look {
+        cell_px: s.cell * s.scale,
+        cols,
+        rows: look_rows(cols, s.visible.0, s.visible.1),
+        first: s.visible.0,
+        last: s.visible.1,
+        anchor: s.selected,
+        selected: s.selected,
+        viewer: s.screen is bondcore.Screen.Viewer,
+        video: false,
+    }
+    let needs: Vec<bondcore.Need> = bondcore.needs(look, len)
+    let budget: Lookup = Lookup { left: APP_LOOKUPS }
+    let wanted: Vec<bondcore.Need> = Vec.with_capacity(needs.len())
+    let built: bool = false
+    for need in move needs {
+        if need.index >= len {
+            continue
+        }
+        let entry: bondcore.Entry = s.entries[need.index]
+        if !(entry.kind is bondcore.Kind.Image) {
+            continue
+        }
+        let state: u8 = copies_state(mut copies, store, keys[need.index].clone(), need.class, mut budget)
+        if state == 1u8 {
+            wanted.push(need)
+            continue
+        }
+        // On screen and not built yet: the loader builds both copies from one decode, and a photo
+        // never built before shows a tile once its medium copy is done.
+        if state == 2u8 && need.index >= s.visible.0 && need.index < s.visible.1 {
+            work.build(entry.path.clone(), now_ms)
+            built = true
+        }
+    }
+    pool.want(wanted, keys)
+    let jobs: u64 = 0u64
+    while jobs < APP_JOBS {
+        match pool.next() {
+            .Some(job) => {
+                work.want(job)
+                jobs = jobs + 1u64
+            },
+            .None => break,
+        }
+    }
+    let ready: Vec<PoolReady> = work.pump()
+    for item in move ready {
+        pool.offer(item)
+    }
+    // The release slot only records what left, so the window is borrowed once in this frame.
+    let gone: Vec<ui.ImageId> = Vec.new()
+    let uploaded: u64 = 0u64
+    let _ = pool.pump(APP_UPLOAD_BUDGET, |item: PoolReady| -> ui.ImageId {
+        let edge: u32 = upload_edge(item.class)
+        // The page wants the picture's whole square mip chain; the loader hands one level, so the
+        // chain is laid out from the copy file here.
+        let chain: Vec<u8> = match class_file(store, item.key.clone(), item.class) {
+            .Some(path) => page_chain(path, edge),
+            .None => Vec.new(),
+        }
+        let id: ui.ImageId = if chain.len() < 16u64 {
+            ui.ImageId.none()
+        } else {
+            sh.upload_bc7(edge, item.w, item.h, chain.view_of())
+        }
+        if !id.is_none() {
+            uploaded = uploaded + 1u64
+        }
+        id
+    }, |id: ui.ImageId| {
+        gone.push(id)
+    })
+    for i in 0..gone.len() {
+        sh.release_image(gone[i])
+    }
+    FrameOut { builds: built, uploaded }
+}
+
+// ---- one frame's layout -------------------------------------------------------
+
+/// Lays the grid or the list out for the window's width, so `State.visible` holds only the rows
+/// on screen and a folder of thousands still draws what fits.
+fn lay_out_screen(mut s: bondcore.State) {
+    if !(s.screen is bondcore.Screen.Grid) {
+        return
+    }
+    let sidebar: f32 = if s.sidebar { SIDEBAR_W } else { 0.0 }
+    let width: f32 = std.f32.max(s.win.0 - sidebar, 1.0)
+    match s.layout {
+        .Grid => {
+            let _: bondcore.Geo = lay_out_grid(mut s, width)
+        },
+        .List => {
+            lay_out_list(mut s, width)
+            let first: u64 = std.num.min(s.visible.0, s.entries.len())
+            let rows: u64 = std.num.max(std.f32.floor(std.f32.max(grid_height(s) - HEADER_H, row_height(s)) / std.f32.max(row_height(s), 1.0)).to_u64(), 1u64)
+            let sel_row: u64 = s.selected
+            let start_row: u64 = std.num.min(first, s.selected)
+            let last: u64 = std.num.min(std.num.max(start_row + rows, sel_row + 1u64), s.entries.len())
+            s.visible = (start_row, last)
+        },
+    }
+}
+
+// ---- the window loop ----------------------------------------------------------
+
+/// The window's whole life: layout, the copy pipeline, the frame, the keys, the effects, and the
+/// `BOND_SMOKE` deadline. Returns the exit code.
+fn window_loop(mut state: bondcore.State, mut work: Loader, store: Store, mut sh: ui.Window, smoke: Option<u64>, prefs_file: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio, ui.WindowHost, bondnative.BondSys } {
+    let sc = ui.Scene.open<bondcore.Action>(4096u64, WIN_W, WIN_H)
+    sc.prefer(.Full)
+    let text: ui.OutlineText = ui.OutlineText {}
+    let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(APP_EVENTS, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
+    let pool: Pool = Pool.new()
+    let copies: Copies = Copies { seen: Map.new() }
+    let keys: Vec<str> = Vec.new()
+    let stamp: Option<KeyStamp> = .None
+    let effects: Vec<bondcore.Effect> = Vec.new()
+    let changed: bool = false
+    let quit: bool = false
+    let uploaded: u64 = 0u64
+    let started: u64 = std.sys.Clock.now()
+    loop {
+        let now_ns: u64 = std.sys.Clock.now()
+        let now_ms: u64 = now_ns / 1_000_000u64
+        let t_ms: u64 = (now_ns - started) / 1_000_000u64
+        if window_geometry(mut state, sh) {
+            changed = true
+        }
+        lay_out_screen(mut state)
+        // The copy keys are hashed once per listing, not once per frame.
+        let fresh: KeyStamp = key_stamp(state)
+        match stamp {
+            .Some(old) => {
+                if old != fresh {
+                    keys = copy_keys(state.entries.view_of())
+                    stamp = .Some(fresh)
+                    changed = true
+                }
+            },
+            .None => {
+                keys = copy_keys(state.entries.view_of())
+                stamp = .Some(fresh)
+            },
+        }
+        let out: FrameOut = frame_work(mut state, mut pool, store, mut copies, mut work, mut sh, keys.view_of(), now_ms)
+        if out.builds || out.uploaded > 0u64 {
+            changed = true
+        }
+        uploaded = uploaded + out.uploaded
+        if changed {
+            changed = false
+            sc.invalidate()
+        }
+        sc.input_with(mut state, ui.Input.Tick { now_ns: now_ns }, |s, mut v| app_view(s, pool, mut v), |mut s, move a, move cmds| {
+            let effs: Vec<bondcore.Effect> = bondcore.apply(mut s, a, std.sys.Clock.now() / 1_000_000u64)
+            for ef in move effs {
+                effects.push(ef)
+            }
+            cmds
+        })
+        let kind: ui.engine.FrameKind = sc.step_with(state, mut sh, text, |s, mut v| app_view(s, pool, mut v))
+        if !(kind is ui.engine.FrameKind.Idle) {
+            let _ = sh.present(mut sc, kind, sc.wants_frame())
+        }
+        // The host's raw events: clicks reach the scene, keys are decoded here for `bondcore`.
+        let open: bool = {
+            let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0u64, APP_EVENTS)
+            let live: bool = sh.poll_inputs_with(APP_POLL_MS, mut into, mut sc, mut state, text, |s, mut v| app_view(s, pool, mut v), |mut s, move a, move cmds| {
+                let effs: Vec<bondcore.Effect> = bondcore.apply(mut s, a, std.sys.Clock.now() / 1_000_000u64)
+                for ef in move effs {
+                    effects.push(ef)
+                }
+                cmds
+            })
+            for k in 0..APP_EVENTS {
+                let key: Option<bondcore.KeyPress> = key_press(into[k])
+                if key is .Some(pressed) {
+                    let actions: Vec<bondcore.Action> = bondcore.on_key(state, pressed)
+                    for act in move actions {
+                        let effs: Vec<bondcore.Effect> = bondcore.apply(mut state, act, now_ms)
+                        for ef in move effs {
+                            effects.push(ef)
+                        }
+                    }
+                    changed = true
+                }
+                into[k] = ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
+            }
+            live
+        }
+        let taken: Vec<bondcore.Effect> = std.mem.take(mut effects)
+        for effect in move taken {
+            match move effect {
+                .Quit => quit = true,
+                // The layout keeps the selected tile on screen every frame.
+                .ShowSelected => (),
+                .OpenFile { path } => {
+                    if !open_file(path) {
+                        state.error = .Some("couldn't open the file")
+                    }
+                    changed = true
+                },
+                .Trash { paths } => {
+                    let said: str = trash_paths(paths)
+                    bondcore.applied_trash(mut state, paths.view_of(), said.clone())
+                    if said.len > 0u64 {
+                        state.error = .Some(said)
+                    }
+                    let _ = bondcore.apply(mut state, .Rescan, now_ms)
+                    changed = true
+                },
+                .SavePrefs => match prefs_file {
+                    .Some(file) => {
+                        bondcore.save_prefs(file, bondcore.prefs_of(state))
+                        changed = true
+                    },
+                    .None => (),
+                },
+                .Fullscreen { on } => {
+                    // 0.0.22's window answers a toggle, and the state holds which way it went.
+                    let _ = on
+                    sh.fullscreen()
+                    changed = true
+                },
+                .WritePick { paths } => match state.pick.clone() {
+                    .Some(pick) => {
+                        bondcore.write_pick(pick, paths.view_of())
+                        changed = true
+                    },
+                    .None => (),
+                },
+            }
+        }
+        if quit || !open {
+            break
+        }
+        match smoke {
+            .Some(ms) => {
+                if t_ms >= ms {
+                    break
+                }
+            },
+            .None => (),
+        }
+        if !changed {
+            std.time.sleep(std.time.millis(APP_IDLE_MS.to_i64()))
+        }
+    }
+    match smoke {
+        .Some(_) => {
+            let line: str = smoke_line(state.dir, state.entries.len(), uploaded)
+            std.sys.Stdio.eprintln(line)
+        },
+        .None => (),
+    }
+    0u8
+}
+
+// ---- the entry point ----------------------------------------------------------
+
+/// `BOND_SMOKE`'s milliseconds, when the environment holds a number.
+fn smoke_ms() -> Option<u64> needs { std.sys.Env } {
+    match std.sys.Env.var_non_empty("BOND_SMOKE") {
+        .Some(text) => {
+            let ms: Option<u64> = try std.text.parse_u64(text)
+            ms
+        },
+        .None => .None,
+    }
+}
+
+/// The GTK bookmarks file, under the configuration folder.
+fn bookmark_file() -> str needs { std.sys.Env } {
+    std.path.join(std.path.join(xdg_dir("XDG_CONFIG_HOME", ".config"), "gtk-3.0"), "bookmarks")
+}
+
+/// One line on stdout.
+fn say_out(line: str) needs { std.sys.Stdio } {
+    let bytes: Vec<u8> = std.bytes.of_str("$line\n")
+    match try std.sys.Stdio.write_out(bytes.view_of()) {
+        .Ok(_) => (),
+        .Err(_) => (),
+    }
+}
+
+/// The whole program: arguments, preferences, the window, the loader's four workers and the loop.
+pub fn run() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Env, std.sys.Stdio, std.tasks.Tasks, ui.WindowHost, bondnative.BondSys } {
+    let args: Args = parse_args(std.os.args())
+    if args.bad.len > 0u64 {
+        std.sys.Stdio.eprintln("bond: ${args.bad}")
+        return 2u8
+    }
+    if args.help {
+        for line in help_lines() {
+            say_out(line)
+        }
+        return 0u8
+    }
+    if args.cache {
+        std.sys.Stdio.eprintln("bond: --cache lands in a later card")
+        return 3u8
+    }
+    let home: str = home_dir()
+    let picking: bool = args.pick.is_some()
+    let smoke: Option<u64> = smoke_ms()
+    let prefs_file: Option<str> = if smoke.is_some() {
+        // A smoke run must never touch a user's saved choices.
+        .None
+    } else {
+        prefs_path(picking)
+    }
+    let fallback: bondcore.Prefs = default_prefs(picking)
+    let prefs: bondcore.Prefs = match prefs_file {
+        .Some(file) => bondcore.load_prefs(file, fallback),
+        .None => fallback,
+    }
+    let start_at: Option<str> = match args.pick {
+        .Some(pick) => .Some(pick_dir(pick.dir, home)),
+        .None => args.path.clone(),
+    }
+    let start: Start = match try find_start(start_at, prefs.sort) {
+        .Ok(start) => start,
+        .Err(err) => {
+            std.sys.Stdio.eprintln("bond: ${err.text}")
+            return 2u8
+        },
+    }
+    // A smoke run writes only under `build/smoke`: its copies go there and it keeps no sharp
+    // copies, so an automated run never touches a user's cache or sharp folder.
+    let sharp: SharpConfig = match smoke {
+        .Some(_) => SharpConfig {},
+        .None => sharp_config(),
+    }
+    let cache: str = match smoke {
+        .Some(_) => "build/smoke/state",
+        .None => cache_dir(),
+    }
+    let store: Store = Store.new(cache, sharp.sharp_dir)
+    let bookmarks: Vec<(str, str)> = bondcore.bookmarks(bookmark_file())
+    let state: bondcore.State = start_state(start, prefs, prefs_file, move bookmarks, args.pick)
+    let title: str = match state.pick {
+        .Some(pick) => pick.title.clone(),
+        .None => APP_TITLE,
+    }
+    let sh: ui.Window = ui.Window.open(WIN_W, WIN_H, title, .Dark, .Standard { min_w_pt: WIN_MIN_W, min_h_pt: WIN_MIN_H })
+    defer sh.close()
+    if !sh.is_open() {
+        std.sys.Stdio.eprintln("bond: the window did not open")
+        return 2u8
+    }
+    let loader: Loader = Loader.new(store)
+    let work: Loader = Loader.share(loader)
+    let code: u8 = 0u8
+    scope {
+        // 0.0.22 has no detached task: the four workers live inside this scope, and `close`
+        // wakes each of them before the scope joins.
+        let w1: std.tasks.Task<(), std.tasks.NoError> = fork { Loader.work(Loader.share(loader)) }
+        let w2: std.tasks.Task<(), std.tasks.NoError> = fork { Loader.work(Loader.share(loader)) }
+        let w3: std.tasks.Task<(), std.tasks.NoError> = fork { Loader.work(Loader.share(loader)) }
+        let w4: std.tasks.Task<(), std.tasks.NoError> = fork { Loader.work(Loader.share(loader)) }
+        code = window_loop(mut state, mut work, store, mut sh, smoke, prefs_file)
+        Loader.close(move work)
+        let _ = std.tasks.Task.join_ok(move w1)
+        let _ = std.tasks.Task.join_ok(move w2)
+        let _ = std.tasks.Task.join_ok(move w3)
+        let _ = std.tasks.Task.join_ok(move w4)
+        Loader.close(loader)
+    }
+    code
+}

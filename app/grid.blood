@@ -1,0 +1,268 @@
+/// The grid screen: the tile layout and one tile per entry, after Fondly's `ui/grid.rs`. Card
+/// `app-shell` ships the flat first version: tiles, selection, marks, a press and a double press.
+/// The top bar, zoom slider, tile menu, marquees, mosaics and drag-out come with `grid-chrome`.
+///
+/// `lay_out_grid` is the arithmetic the app calls before every draw: columns from the cell and
+/// the grid's width, and the range of entries on screen. The app owns the scrolling, so the first
+/// row is the one the screen showed last frame, pulled back to the selected tile when the
+/// selection moved off the screen.
+namespace bond
+
+/// The gap between tiles and the space around them, from Fondly's `theme.rs`.
+pub const GRID_GAP: f32 = 12.0
+/// The strip under a tile that holds its name, from `ui/grid.rs`.
+pub const GRID_NAME_H: f32 = 20.0
+/// Below this cell side a tile shows no name, as Fondly's `name_visible` decides.
+priv const GRID_NAME_MIN_CELL: f32 = 120.0
+/// A tile's corner radius, from Fondly's `theme.rs`.
+priv const GRID_RADIUS: f32 = 6.0
+/// The side of the mark badge in a tile's corner, in points.
+priv const GRID_BADGE: f32 = 10.0
+
+/// The grid's "surface", "raised", "border", "text", "muted" and "accent", from Fondly's
+/// `theme.rs`, as the sidebar, list and dialogs use them.
+priv fn gr_surface() -> ui.Color { ui.Color.srgb(0x1du8, 0x20u8, 0x24u8, 1.0) }
+priv fn gr_border() -> ui.Color { ui.Color.srgb(0x2au8, 0x2eu8, 0x33u8, 1.0) }
+priv fn gr_text() -> ui.Color { ui.Color.srgb(0xe6u8, 0xe8u8, 0xebu8, 1.0) }
+priv fn gr_muted() -> ui.Color { ui.Color.srgb(0x8bu8, 0x92u8, 0x9au8, 1.0) }
+priv fn gr_accent() -> ui.Color { ui.Color.srgb(0x4cu8, 0x8du8, 0xffu8, 1.0) }
+
+/// True when a tile at `cell` shows its name under the picture.
+pub fn name_shown(cell: f32) -> bool {
+    cell >= GRID_NAME_MIN_CELL
+}
+
+/// A tile's whole height at `cell`: the picture's square, and a name under it when the cell is
+/// big enough.
+pub fn tile_h(cell: f32) -> f32 {
+    if name_shown(cell) { cell + GRID_NAME_H } else { cell }
+}
+
+/// How many tiles fit across `width` with `cell` wide tiles and a gap between them.
+pub fn cols_for(width: f32, cell: f32) -> u64 {
+    let side: f32 = std.f32.max(cell, 1.0)
+    if width <= side {
+        return 1u64
+    }
+    let cols: u64 = std.f32.floor((width + GRID_GAP) / (side + GRID_GAP)).to_u64()
+    std.num.max(cols, 1u64)
+}
+
+/// How many rows of `row_h` high tiles fit in `height`, at least one.
+pub fn rows_for(height: f32, row_h: f32) -> u64 {
+    let y: f32 = std.f32.max(height, 0.0)
+    let step: f32 = std.f32.max(row_h, 1.0) + GRID_GAP
+    std.num.max(std.f32.floor((y + GRID_GAP) / step).to_u64(), 1u64)
+}
+
+/// The grid's height in points: the window less the bar under it, which the picker's own bar
+/// replaces when one is open.
+pub fn grid_height(s: bondcore.State) -> f32 {
+    let bar: f32 = if s.pick.is_some() { PICK_BAR_H } else { STATUS_BAR_H }
+    let h: f32 = s.win.1 - bar
+    std.f32.max(h, tile_h(s.cell))
+}
+
+/// Works out the grid for `width` points: the column count, a tile's height and the entries on
+/// screen, and writes them to `State.cols`, `State.grid_w` and `State.visible`. `last` is
+/// exclusive. A folder that fits on one screen shows every entry from the top.
+pub fn lay_out_grid(mut s: bondcore.State, width: f32) -> bondcore.Geo {
+    let cols: u64 = cols_for(width, s.cell)
+    let size: (f32, f32) = (s.cell, tile_h(s.cell))
+    let rows: u64 = rows_for(grid_height(s), size.1)
+    let len: u64 = s.entries.len()
+    let max_row: u64 = if len == 0u64 { 0u64 } else { (len - 1u64) / cols }
+    // The row the last frame started on, so a scroll moves the whole screen. A folder that fits
+    // starts at the top, and the selection never leaves the screen.
+    let prev: u64 = if len > 0u64 { std.num.min(s.visible.0 / cols, max_row) } else { 0u64 }
+    let sel: u64 = s.selected
+    let sel_row: u64 = if cols > 0u64 { sel / cols } else { 0u64 }
+    let first_row: u64 = std.num.min(prev, max_row)
+    if sel_row < first_row {
+        first_row = sel_row
+    } else if sel_row >= first_row + rows {
+        first_row = sel_row - rows + 1u64
+    }
+    s.cols = cols
+    s.grid_w = width
+    let first: u64 = std.num.min(first_row * cols, len)
+    let last: u64 = std.num.min((first_row + rows) * cols, len)
+    s.visible = (first, last)
+    bondcore.Geo { cols, size, gap: GRID_GAP, rows: false }
+}
+
+/// The styles one grid frame reuses, built once per draw.
+@derive(Copy)
+priv struct GridStyles {
+    ground: ui.StyleId,
+    art: ui.StyleId,
+    name: ui.StyleId,
+    label: ui.StyleId,
+    ring: ui.StyleId,
+    mark: ui.StyleId,
+}
+
+/// The grid's styles for one frame.
+priv fn grid_styles(mut v: ui.View<bondcore.Action>) -> GridStyles {
+    GridStyles {
+        ground: v.style(ui.Style {}),
+        art: v.style(ui.Style {
+            bg: .Some(gr_surface()),
+            radius: GRID_RADIUS,
+        }),
+        name: v.style(ui.Style {
+            pad: ui.Insets.xy(2.0, 0.0),
+        }),
+        label: v.style(ui.Style {
+            color: .Some(gr_text()),
+            font: ui.Font.sized(11.0, ui.FACE_REGULAR),
+        }),
+        ring: v.style(ui.Style {
+            border_w: 2.0,
+            border: .Some(gr_accent()),
+            radius: GRID_RADIUS,
+        }),
+        mark: v.style(ui.Style {
+            bg: .Some(gr_accent()),
+            radius: 3.0,
+        }),
+    }
+}
+
+/// What a press on tile `index` means: a double press opens it, any other left press selects it.
+/// Shift and Ctrl presses are the drag box's and the marks' business, which `grid-chrome` adds.
+pub fn tile_press(index: u64, move e: ui.InputEvent) -> ui.Reply<bondcore.Action> {
+    match e.kind {
+        .Down { button, clicks } => match button {
+            .Left => if clicks >= 2u32 { ui.Reply.Send(.Open) } else { ui.Reply.Send(.Select(index)) },
+            _ => ui.Reply.Pass,
+        },
+        _ => ui.Reply.Pass,
+    }
+}
+
+/// One tile: the pool's picture in the cell, or its flat background with the entry's name and
+/// kind label; its name under it when the cell is big enough; the mark badge; and the selection
+/// ring last, so the picture cannot cover it. A press selects it and a double press opens it.
+priv fn draw_tile(s: bondcore.State, p: Pool, index: u64, st: GridStyles, mut v: ui.View<bondcore.Action>) {
+    let e: bondcore.Entry = s.entries[index]
+    let cell: f32 = s.cell
+    let height: f32 = tile_h(cell)
+    let px: f32 = cell * s.scale
+    // The pool keys its copies by their copy key, the MD5 of the file's URI.
+    let copy: str = bondcore.copy_key(e.path)
+    let image: Option<ui.ImageId> = p.image(copy, px)
+    let selected: bool = index == s.selected
+    let marked: bool = s.marked.contains(e.path.clone())
+    v.stack(e.path.clone(), ui.Box {
+        w: .Fixed { pt: cell },
+        h: .Fixed { pt: height },
+    }, |mut v| {
+        v.col("tile-body", ui.Box {
+            w: .Fill,
+            h: .Fill,
+            gap: 0.0,
+        }, |mut v| {
+            v.col("art", ui.Box {
+                w: .Fill,
+                h: .Fixed { pt: cell },
+                style: st.art,
+                align: .Center,
+                justify: .Center,
+            }, |mut v| {
+                match image {
+                    .Some(id) => v.image("pic", ui.Size { w: cell, h: cell }, id),
+                    // No copy on the GPU yet: the flat background says what the entry is.
+                    .None => v.text("kind", icon_label(e), st.label),
+                }
+            })
+            if name_shown(cell) {
+                v.row("name-row", ui.Box {
+                    w: .Fill,
+                    h: .Fixed { pt: GRID_NAME_H },
+                    style: st.name,
+                    align: .Center,
+                }, |mut v| {
+                    v.text("name", e.name.clone(), st.label)
+                })
+            }
+        })
+        if marked {
+            v.col("badge", ui.Box {
+                w: .Fill,
+                h: .Fill,
+                align: .End,
+                justify: .Start,
+            }, |mut v| {
+                v.rect("mark", ui.Box {
+                    w: .Fixed { pt: GRID_BADGE },
+                    h: .Fixed { pt: GRID_BADGE },
+                    style: st.mark,
+                })
+            })
+        }
+        if selected {
+            v.rect("ring", ui.Box {
+                w: .Fixed { pt: cell },
+                h: .Fixed { pt: height },
+                style: st.ring,
+            })
+        }
+    })
+    v.on_input(|move e2| tile_press(index, move e2))
+}
+
+/// The grid: the rows on screen, each a run of tiles with the layout's gap between them.
+pub fn grid_view(s: bondcore.State, p: Pool, mut v: ui.View<bondcore.Action>) {
+    let st: GridStyles = grid_styles(mut v)
+    let len: u64 = s.entries.len()
+    let first: u64 = std.num.min(s.visible.0, len)
+    let last: u64 = std.num.max(std.num.min(s.visible.1, len), first)
+    let cols: u64 = std.num.max(s.cols, 1u64)
+    let ground: ui.StyleId = st.ground
+    v.col("grid", ui.Box {
+        w: .Fill,
+        h: .Fill,
+        min_w: 0.0,
+        min_h: 0.0,
+        gap: GRID_GAP,
+        pad: ui.Insets.all(GRID_GAP),
+        style: ground,
+    }, |mut v| {
+        if len == 0u64 {
+            v.row("grid-empty", ui.Box {
+                w: .Fill,
+                h: .Fill,
+                align: .Center,
+                justify: .Center,
+            }, |mut v| {
+                v.text("grid-empty-label", "Empty folder", muted_style(mut v))
+            })
+        } else {
+            let row_start: u64 = first
+            while row_start < last {
+                let row_end: u64 = std.num.min(row_start + cols, last)
+                v.row("grid-row-${row_start}", ui.Box {
+                    w: .Fill,
+                    h: .Hug,
+                    gap: GRID_GAP,
+                    align: .Start,
+                    justify: .Start,
+                }, |mut v| {
+                    for i in row_start..row_end {
+                        draw_tile(s, p, i, st, mut v)
+                    }
+                })
+                row_start = row_end
+            }
+        }
+    })
+}
+
+/// The muted ink the empty folder's message uses.
+priv fn muted_style(mut v: ui.View<bondcore.Action>) -> ui.StyleId {
+    v.style(ui.Style {
+        color: .Some(gr_muted()),
+        font: ui.Font.sized(13.0, ui.FACE_REGULAR),
+    })
+}

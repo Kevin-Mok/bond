@@ -1,0 +1,218 @@
+/// The app shell's rules that can be checked without a window: the command line, the places the
+/// settings live, the sharp copies' config, the trash failure text, the smoke line, the host
+/// event to `bondcore.KeyPress` decoding, and where a window starts.
+namespace bond
+
+/// The host's F5 wire code, as `pkg/ui/window/core.blood` names it.
+priv const AT_F5: i32 = 63240
+
+/// A host key event with `code` and `mods`.
+priv fn at_key(code: i32, mods: u32) -> ui.engine.HostEvent {
+    ui.engine.HostEvent { kind: 7u32, mods, a: code, b: 0, t_ns: 0u64 }
+}
+
+test "args_read_a_path_before_the_first_flag" {
+    let one: Args = parse_args(["photos"])
+    assert one.path == .Some("photos")
+    assert one.bad.is_empty()
+    // Every flag after the first `-` belongs to a later card.
+    let flags: Args = parse_args(["--scene", "grid"])
+    assert flags.path.is_none() && flags.bad.is_empty()
+    let two: Args = parse_args(["one", "two"])
+    assert two.bad == "unexpected argument `two`"
+    let none: Args = parse_args([])
+    assert none.path.is_none() && !none.help
+}
+
+test "help_comes_before_any_path" {
+    assert parse_args(["--help"]).help
+    assert parse_args(["-h"]).help
+    assert parse_args(["--help", "photos"]).help
+}
+
+test "a_bad_pick_flag_is_a_message" {
+    let missing: Args = parse_args(["--pick", "open"])
+    assert missing.bad == "--out is required"
+    let wrong: Args = parse_args(["--pick", "peek", "--out", "/tmp/answer"])
+    assert wrong.bad == "`peek` is not open, save or dir"
+    let good: Args = parse_args(["--pick", "save", "--out", "/tmp/answer", "--multiple"])
+    match good.pick {
+        .Some(pick) => {
+            assert pick.mode is .Save
+            assert pick.multiple
+            assert pick.out == "/tmp/answer"
+        },
+        .None => assert false,
+    }
+}
+
+test "cache_is_a_later_card" {
+    let asked: Args = parse_args(["--cache"])
+    assert asked.cache
+    assert parse_args(["--cache", "/tmp/photos"]).cache
+    assert !parse_args(["--scene", "grid"]).cache
+}
+
+test "the_view_choices_start_as_fondly_starts_them" {
+    let window: bondcore.Prefs = default_prefs(false)
+    assert window.layout is bondcore.Layout.Grid
+    assert window.sort is bondcore.Sort.DateDesc
+    assert window.thumbs
+    assert window.columns.len() == menu_columns().len()
+    let picker: bondcore.Prefs = default_prefs(true)
+    assert picker.layout is bondcore.Layout.List
+    assert picker.sort is bondcore.Sort.ModifiedDesc
+}
+
+test "the_prefs_file_lives_under_the_state_folder" {
+    provide { std.sys.Env.Empty } {
+        match prefs_path(false) {
+            .Some(file) => assert file.ends_with("bond/view"),
+            .None => assert false,
+        }
+        match prefs_path(true) {
+            .Some(file) => assert file.ends_with("bond/picker-view"),
+            .None => assert false,
+        }
+        assert cache_dir().ends_with("bond")
+    }
+}
+
+test "the_sharp_config_reads_its_two_lines" {
+    let set: SharpConfig = parse_config("sharp_dir=/mnt/usb/thumbnails\nsharp_cap_gb=100\n")
+    assert set.sharp_dir == .Some("/mnt/usb/thumbnails")
+    assert set.sharp_cap_gb == .Some(100u64)
+    // Unset means no sharp copies.
+    let empty: SharpConfig = parse_config("")
+    assert empty.sharp_dir.is_none() && empty.sharp_cap_gb.is_none()
+    let partial: SharpConfig = parse_config("sharp_dir=/mnt/x\nsharp_cap_gb=lots\nnonsense\n")
+    assert partial.sharp_dir == .Some("/mnt/x")
+    assert partial.sharp_cap_gb.is_none()
+}
+
+test "a_trash_failure_carries_the_commands_own_error" {
+    // `gio` says why it failed; the app hands that text to `bondcore.applied_trash`.
+    assert trash_error("gio: /tmp/gone: operation not supported\n") == "gio: /tmp/gone: operation not supported"
+    assert trash_error("\n\n  the drive is read-only  \n") == "the drive is read-only"
+    assert trash_error("") == ""
+    assert trash_error("\n") == ""
+}
+
+test "the_smoke_line_names_the_folder_and_the_counts" {
+    assert smoke_line("/tmp/photos", 362u64, 9u64) == "bond smoke dir=/tmp/photos entries=362 uploaded=9"
+    assert smoke_line("/p", 0u64, 0u64) == "bond smoke dir=/p entries=0 uploaded=0"
+}
+
+test "a_key_press_decodes_every_key_the_engine_names" {
+    let escape: Option<bondcore.KeyPress> = key_press(at_key(27, 0u32))
+    match escape {
+        .Some(press) => {
+            assert press.key is bondcore.Key.Escape
+            assert !press.ctrl && !press.shift && !press.alt
+        },
+        .None => assert false,
+    }
+    let chr: Option<bondcore.KeyPress> = key_press(at_key(113, 2u32))
+    match chr {
+        .Some(press) => {
+            match press.key {
+                bondcore.Key.Char { text } => assert text == "q",
+                _ => assert false,
+            }
+            assert press.shift && !press.ctrl
+        },
+        .None => assert false,
+    }
+    // Linux reports Ctrl as the Cmd bit, and Alt as Option.
+    let ctrl_a: Option<bondcore.KeyPress> = key_press(at_key(97, 1u32))
+    match ctrl_a {
+        .Some(press) => assert press.ctrl,
+        .None => assert false,
+    }
+    let alt_left: Option<bondcore.KeyPress> = key_press(at_key(63234, 4u32))
+    match alt_left {
+        .Some(press) => {
+            assert press.key is bondcore.Key.Left
+            assert press.alt
+        },
+        .None => assert false,
+    }
+    let f5: Option<bondcore.KeyPress> = key_press(at_key(AT_F5, 0u32))
+    match f5 {
+        .Some(press) => match press.key {
+            bondcore.Key.F { n } => assert n == 5u8,
+            _ => assert false,
+        },
+        .None => assert false,
+    }
+    // A space bar arrives as text and is the keys' own space.
+    let space: Option<bondcore.KeyPress> = key_press(at_key(32, 0u32))
+    match space {
+        .Some(press) => match press.key {
+            bondcore.Key.Char { text } => assert text == " ",
+            _ => assert false,
+        },
+        .None => assert false,
+    }
+    // A mouse move and an empty code are not keys.
+    assert key_press(ui.engine.HostEvent { kind: 3u32, mods: 0u32, a: 10, b: 10, t_ns: 0u64 }).is_none()
+    assert key_press(at_key(0, 0u32)).is_none()
+}
+
+test "class_files_and_edges_line_up_with_the_pages" {
+    let store: Store = Store.new("/cache/bond", .Some("/sharp"))
+    let key: str = "00112233445566778899aabbccddeeff"
+    match class_file(store, key.clone(), bondcore.Class.S) {
+        .Some(path) => assert path.ends_with(".bm"),
+        .None => assert false,
+    }
+    match class_file(store, key.clone(), bondcore.Class.K1) {
+        .Some(path) => assert path.ends_with(".bl"),
+        .None => assert false,
+    }
+    // The original is never on disk.
+    assert class_file(store, key.clone(), bondcore.Class.Full).is_none()
+    // Without a sharp folder, K1 and K2 have no file.
+    assert class_file(Store.new("/cache/bond", .None), key, bondcore.Class.K2).is_none()
+    assert upload_edge(bondcore.Class.S) == 128u32
+    assert upload_edge(bondcore.Class.M) == 512u32
+    assert upload_edge(bondcore.Class.K1) == 1024u32
+    assert upload_edge(bondcore.Class.K2) == 2048u32
+}
+
+test "a_photo_opens_in_its_folder_in_the_viewer" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Fixed } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("start")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let photo: str = std.path.join(root.clone(), "shot-0001.jpg")
+        let wrote: Option<()> = try {
+            std.sys.Fs.write(photo.clone(), std.bytes.of_str("x"))?
+            .Some(())
+        } catch {
+            std.sys.IoError { .. } => .None
+        }
+        assert wrote.is_some()
+        let sub: str = std.path.join(root.clone(), "later")
+        let made: Option<()> = try {
+            std.sys.Fs.make_dir_all(sub.clone())?
+            .Some(())
+        } catch {
+            std.sys.IoError { .. } => .None
+        }
+        assert made.is_some()
+        // A folder lists itself, with the photo and no file selected.
+        let folder: Start = find_start(.Some(root.clone()), bondcore.Sort.NameAsc)?
+        assert folder.screen is bondcore.Screen.Grid
+        assert folder.root == .Some(root.clone())
+        assert folder.selected == 0u64
+        assert folder.entries.len() == 2u64
+        assert folder.subdirs.len() == 1u64
+        // A photo opens its own folder with that photo selected, in the viewer.
+        let opened: Start = find_start(.Some(photo.clone()), bondcore.Sort.NameAsc)?
+        assert opened.screen is bondcore.Screen.Viewer
+        assert opened.dir == root
+        assert opened.file == .Some(photo.clone())
+        assert opened.entries[opened.selected].path == photo
+    }
+}

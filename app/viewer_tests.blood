@@ -1,0 +1,32 @@
+/// The viewer's fit arithmetic, from Fondly's `ui/viewer.rs`: a photo keeps its aspect, a small
+/// photo is never stretched past its own pixels, and a quarter turn swaps its sides. The drawing
+/// itself, pan/zoom and the full-size copy come with `viewer-full`.
+namespace bond
+
+/// Whether two sizes agree to a hundredth of a point.
+priv fn vt_near(a: f32, b: f32) -> bool {
+    std.f32.abs(a - b) < 0.01
+}
+
+test "fit_keeps_the_aspect_and_never_enlarges" {
+    // A 4:3 photo in a 1000x800 window fills the width and keeps its shape.
+    let (w, h) = fit_size((1000.0, 800.0), (4000.0, 3000.0), 1.0, 0u8)
+    assert vt_near(w, 1000.0)
+    assert vt_near(h, 750.0)
+    assert vt_near(w / h, 4000.0 / 3000.0)
+    // A small photo is drawn at its own size, not stretched to the window.
+    let (sw, sh) = fit_size((1000.0, 800.0), (100.0, 80.0), 1.0, 0u8)
+    assert vt_near(sw, 100.0)
+    assert vt_near(sh, 80.0)
+    // One quarter turn swaps the photo's sides, so it still fits the window.
+    let (tw, th) = fit_size((1000.0, 800.0), (4000.0, 3000.0), 1.0, 1u8)
+    assert vt_near(tw, 600.0)
+    assert vt_near(th, 800.0)
+    assert vt_near(tw / th, 3000.0 / 4000.0)
+    // The same turn after four is no turn, and zoom scales both sides equally.
+    let (uw, uh) = fit_size((1000.0, 800.0), (4000.0, 3000.0), 1.0, 4u8)
+    assert vt_near(uw, 1000.0)
+    let (zw, zh) = fit_size((1000.0, 800.0), (4000.0, 3000.0), 2.0, 0u8)
+    assert vt_near(zw, 2000.0)
+    assert vt_near(zh, 1500.0)
+}
