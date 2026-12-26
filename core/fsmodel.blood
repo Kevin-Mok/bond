@@ -88,7 +88,7 @@ pub fn bookmarks(file: str) -> Vec<(str, str)> needs { std.sys.Fs } {
 ///
 /// A folder on an automounted drive that is not connected can block for many seconds in a
 /// directory check, so this runs before the first frame and [`missing_bookmark`] runs after it.
-priv fn parse_bookmarks(file: str) -> Vec<(str, str)> needs { std.sys.Fs } {
+pub fn parse_bookmarks(file: str) -> Vec<(str, str)> needs { std.sys.Fs } {
     let out: Vec<(str, str)> = Vec.new()
     let text: str = try { std.sys.Fs.read_text(file)? } catch {
         std.sys.IoError { .. } => return out,

@@ -1083,18 +1083,19 @@ pub fn run() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.E
             return 2u8
         },
     }
-    // A smoke run writes only under `build/smoke`: its copies go there and it keeps no sharp
+    // A smoke run writes only under `build/`: its copies go to `build/smoke-state`, and it keeps no sharp
     // copies, so an automated run never touches a user's cache or sharp folder.
     let sharp: SharpConfig = match smoke {
         .Some(_) => SharpConfig {},
         .None => sharp_config(),
     }
     let cache: str = match smoke {
-        .Some(_) => "build/smoke/state",
+        .Some(_) => "build/smoke-state",
         .None => cache_dir(),
     }
     let store: Store = Store.new(cache, sharp.sharp_dir)
-    let bookmarks: Vec<(str, str)> = bondcore.bookmarks(bookmark_file())
+    // Parsing only: a bookmark on a missing automount must never hold up the first frame.
+    let bookmarks: Vec<(str, str)> = bondcore.parse_bookmarks(bookmark_file())
     let state: bondcore.State = start_state(start, prefs, prefs_file, move bookmarks, args.pick)
     let title: str = match state.pick {
         .Some(pick) => pick.title.clone(),
