@@ -141,6 +141,5 @@ Goal: port all of Fondly to Blood, with zoom that never waits for a thumbnail an
 ## Ordered Next Actions
 1. Owner: Claude — Action: join stage 3 card 4 `grid-chrome` (`app/grid.blood`): top bar, zoom slider, tile menus, marquees, mosaics, drag-out, selection chrome, tile aspect from `Pool.size`, and a background bookmark check — Expected: `scripts/check app/grid.blood N` and a screenshot review — Stop if: 0.0.22 cannot express a needed binding
 2. Owner: Claude — Action: `viewer-full`, `app-video`, `scenes-bench`, then plan step 7 `install` (`scripts/install [--uninstall] [--portal]`, `packaging/bond.desktop`) so `bond` is a command — Expected: `bond --help` runs from `PATH` — Stop if: the portal chain needs a decision from Kevin
-3. Owner: Claude — Action: `viewer-full`, `app-video`, `scenes-bench`, then plan step 7 `install` (`scripts/install [--uninstall] [--portal]`, `packaging/bond.desktop`) so `bond` is a command — Expected: `bond --help` runs from `PATH` — Stop if: the portal chain needs a decision from Kevin
-4. Owner: Claude — Action: plan Verification 1-8 with evidence in `checks.md` and the plan Progress — Expected: DC5, DC6 and DC7 answered — Stop if: the zoom bench or the video gate fails twice
-5. Owner: Kevin — Action: try `bond` for a day beside Fondly before it becomes the default (Verification 8)
+3. Owner: Claude — Action: plan Verification 1-8 with evidence in `checks.md` and the plan Progress — Expected: DC5, DC6 and DC7 answered — Stop if: the zoom bench or the video gate fails twice
+4. Owner: Kevin — Action: try `bond` for a day beside Fondly before it becomes the default (Verification 8)
