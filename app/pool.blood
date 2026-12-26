@@ -279,3 +279,25 @@ pub fn Pool.image(p: Pool, key: str, px: f32) -> Option<ui.ImageId> {
     }
     .None
 }
+
+/// The level's pixel size of the copy `Pool.image` would show for `key` at `px`: the smallest
+/// held class that covers it, else the largest held. `.None` until one of them is on the GPU, so
+/// the grid and viewer keep the picture's aspect from the same level the shader draws.
+pub fn Pool.size(p: Pool, key: str, px: f32) -> Option<(u32, u32)> {
+    let have: Vec<bondcore.Class> = Vec.new()
+    for i in 0..p.slots.len() {
+        if p.slots[i].key == key && !p.slots[i].img.is_none() {
+            have.push(p.slots[i].class)
+        }
+    }
+    let pick: bondcore.Class = match bondcore.best(have.view_of(), px) {
+        .Some(c) => c,
+        .None => return .None,
+    }
+    for i in 0..p.slots.len() {
+        if p.slots[i].key == key && p.slots[i].class == pick && !p.slots[i].img.is_none() {
+            return .Some((p.slots[i].rw, p.slots[i].rh))
+        }
+    }
+    .None
+}

@@ -488,3 +488,53 @@ test "all_needed_copies_of_a_full_page_are_not_uploaded" {
     assert released.len() == 0u64
     assert p.image("k12", 1000.0).is_none()
 }
+
+/// A copy of `key` at `c` whose level is `w` by `h`, holding `n` bytes.
+priv fn ready_size(key: str, c: bondcore.Class, w: u32, h: u32, n: u64) -> PoolReady {
+    PoolReady { key: key.clone(), class: c, w, h, data: blob(n) }
+}
+
+test "size_reports_the_uploaded_level" {
+    let p = Pool.new()
+    let ns: Vec<bondcore.Need> = Vec.new()
+    ns.push(bondcore.Need { index: 0u64, class: .S })
+    ns.push(bondcore.Need { index: 0u64, class: .M })
+    p.want(ns, ["ka"])
+    // Nothing of this key is on the GPU yet.
+    assert p.size("ka", 64.0).is_none()
+    match p.next() {
+        .Some(j) => p.offer(ready_size(j.key, j.class, 80u32, 60u32, 100u64)),
+        .None => assert false,
+    }
+    match p.next() {
+        .Some(j) => p.offer(ready_size(j.key, j.class, 320u32, 240u32, 100u64)),
+        .None => assert false,
+    }
+    let _ = p.pump(1_000u64, { r => ui.ImageId { raw: 1u32 } }, { id =>
+        let _ = id
+    })
+    // The same slot `Pool.image` picks, with the level's own size for the aspect.
+    match p.size("ka", 64.0) {
+        .Some((w, h)) => {
+            assert w == 80u32
+            assert h == 60u32
+        },
+        .None => assert false,
+    }
+    match p.size("ka", 200.0) {
+        .Some((w, h)) => {
+            assert w == 320u32
+            assert h == 240u32
+        },
+        .None => assert false,
+    }
+    // Past every held class, the largest held level still answers.
+    match p.size("ka", 2000.0) {
+        .Some((w, h)) => {
+            assert w == 320u32
+            assert h == 240u32
+        },
+        .None => assert false,
+    }
+    assert p.size("kb", 64.0).is_none()
+}

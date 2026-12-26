@@ -606,121 +606,6 @@ fn open_file(path: str) -> bool needs { std.sys.Process } {
     }
 }
 
-/// A copy file's levels and their bytes, in one read: the header's level chain, smallest first.
-pub struct CopyBody {
-    levels: Vec<bondcore.Level>
-    starts: Vec<u64>
-    body: std.bytes.Bytes
-}
-
-/// Reads the whole level chain of `path`. An unreadable or foreign file gives no levels.
-fn copy_body(path: str) -> CopyBody needs { std.sys.Fs } {
-    let none: CopyBody = CopyBody {
-        levels: Vec.new(),
-        starts: Vec.new(),
-        body: std.bytes.Bytes.new(),
-    }
-    let fd: std.os.Fd = try { std.sys.Fs.open(path, std.sys.OpenHow.Read)? } catch {
-        std.sys.IoError { .. } => return none,
-    }
-    defer std.sys.Fs.close_quiet(move fd)
-    let head: std.bytes.Bytes = std.bytes.Bytes.with_capacity(64u64)
-    let got: u64 = try { std.sys.Fs.read_at(fd, 0u64, 64u64, mut head)? } catch {
-        std.sys.IoError { .. } => return none,
-    }
-    if got < 64u64 {
-        return none
-    }
-    let header: bondcore.CopyHeader = bondcore.read_header(head.view_of()) ?? return none
-    let levels: Vec<bondcore.Level> = bondcore.levels(header.width, header.height, header.last_edge)
-    let starts: Vec<u64> = Vec.with_capacity(levels.len())
-    let total: u64 = 0u64
-    for level in levels {
-        starts.push(total)
-        total = total + bondcore.level_bytes(level.w, level.h)
-    }
-    let body: std.bytes.Bytes = std.bytes.Bytes.with_capacity(total)
-    let read: u64 = try { std.sys.Fs.read_at(fd, 64u64, total, mut body)? } catch {
-        std.sys.IoError { .. } => return none,
-    }
-    if read < total {
-        return none
-    }
-    CopyBody { levels, starts, body }
-}
-
-/// The long edge of a level.
-fn level_span(level: bondcore.Level) -> u32 {
-    std.num.max(level.w, level.h)
-}
-
-/// The level whose long edge is nearest `span`, the larger one when two are equally near.
-fn nearest_level(levels: [bondcore.Level], span: u32) -> Option<u64> {
-    let best: Option<u64> = .None
-    let gap: u32 = 0u32
-    for i in 0..levels.len() {
-        let at_span: u32 = level_span(levels[i])
-        let here: u32 = if at_span >= span { at_span - span } else { span - at_span }
-        if best is .None || here < gap || (here == gap && at_span >= span) {
-            best = .Some(i)
-            gap = here
-        }
-    }
-    best
-}
-
-/// The square mip chain a BC7 page takes for a copy file: levels 4 px up to `edge`, smallest
-/// first, each level the copy's nearest level laid over the square by whole BC7 blocks.
-///
-/// The page holds square mipmapped pages while a copy file stores the picture's own levels, so
-/// this lays each level's blocks across the square page level here. A photo whose aspect is not
-/// square fills the page the way a tile fills its cell: `grid-chrome` and `viewer-full` take the
-/// aspect from the level size.
-fn page_chain(path: str, edge: u32) -> Vec<u8> needs { std.sys.Fs } {
-    let body: CopyBody = copy_body(path)
-    let out: std.bytes.Bytes = std.bytes.Bytes.new()
-    if body.levels.len() == 0u64 || edge < 4u32 {
-        return Vec.new()
-    }
-    // The class edge's own level is the chain's top; smaller page levels halve its long edge.
-    let top: u64 = match nearest_level(body.levels.view_of(), edge) {
-        .Some(at) => at,
-        .None => return Vec.new(),
-    }
-    let top_span: u32 = level_span(body.levels[top])
-    let all: [u8] = body.body.view_of()
-    let mips: u32 = 1u32
-    let dim: u32 = 4u32
-    while dim < edge {
-        dim = dim * 2u32
-        mips = mips + 1u32
-    }
-    for i in 0..mips {
-        let page_dim: u32 = 4u32 << i.to_u8()
-        let blocks: u32 = page_dim / 4u32
-        // The page level this far down shows this far down the picture.
-        let want: u32 = std.num.max(top_span >> (mips - 1u32 - i), 1u32)
-        let at: u64 = nearest_level(body.levels.view_of(), want) ?? top
-        let level: bondcore.Level = body.levels[at]
-        let cols: u32 = (level.w + 3u32) / 4u32
-        let rows: u32 = (level.h + 3u32) / 4u32
-        let src: u64 = body.starts[at]
-        let src_row: u64 = cols.to_u64() * 16u64
-        for r in 0..blocks {
-            let from_row: u32 = r * rows / blocks
-            for c in 0..blocks {
-                let from_col: u32 = c * cols / blocks
-                let first: u64 = src + from_row.to_u64() * src_row + from_col.to_u64() * 16u64
-                let last: u64 = first + 16u64
-                if last <= body.body.len() {
-                    out.push_bytes(all[first..last])
-                }
-            }
-        }
-    }
-    std.bytes.Bytes.into_vec(move out)
-}
-
 /// The one line a `BOND_SMOKE` run prints.
 pub fn smoke_line(dir: str, entries: u64, uploaded: u64) -> str {
     "bond smoke dir=$dir entries=$entries uploaded=$uploaded"
@@ -808,18 +693,9 @@ fn frame_work(mut s: bondcore.State, mut pool: Pool, store: Store, mut copies: C
     let gone: Vec<ui.ImageId> = Vec.new()
     let uploaded: u64 = 0u64
     let _ = pool.pump(APP_UPLOAD_BUDGET, |item: PoolReady| -> ui.ImageId {
-        let edge: u32 = upload_edge(item.class)
-        // The page wants the picture's whole square mip chain; the loader hands one level, so the
-        // chain is laid out from the copy file here.
-        let chain: Vec<u8> = match class_file(store, item.key.clone(), item.class) {
-            .Some(path) => page_chain(path, edge),
-            .None => Vec.new(),
-        }
-        let id: ui.ImageId = if chain.len() < 16u64 {
-            ui.ImageId.none()
-        } else {
-            sh.upload_bc7(edge, item.w, item.h, chain.view_of())
-        }
+        // The loader hands the picture's whole square page chain with the level's own size, so
+        // the UI thread only uploads it: no file read or reshaping waits on this frame.
+        let id: ui.ImageId = sh.upload_bc7(upload_edge(item.class), item.w, item.h, item.data.view_of())
         if !id.is_none() {
             uploaded = uploaded + 1u64
         }

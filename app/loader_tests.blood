@@ -59,6 +59,38 @@ priv fn loader_empty(r: PoolReady) -> bool {
     r.w == 0u32 && r.h == 0u32 && r.data.len() == 0u64
 }
 
+/// The offset of block (`row`, `col`) in level `at` of a copy file read whole, smallest level
+/// first after the 64-byte header.
+priv fn loader_block_at(raw: [u8], levels: [bondcore.Level], at: u64, row: u64, col: u64) -> u64 {
+    let off: u64 = 64u64
+    for i in 0..at {
+        off = off + bondcore.level_bytes(levels[i].w, levels[i].h)
+    }
+    let cols: u64 = (levels[at].w.to_u64() + 3u64) / 4u64
+    off + row * cols * 16u64 + col * 16u64
+}
+
+/// The first level index of `levels` whose long edge is exactly `span`.
+priv fn loader_level_of(levels: [bondcore.Level], span: u32) -> Option<u64> {
+    for i in 0..levels.len() {
+        if std.num.max(levels[i].w, levels[i].h) == span {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// The bytes a square page chain of `edge` takes: a 4x4 block per 4x4 texel, 4 px to `edge`.
+priv fn loader_page_bytes(edge: u32) -> u64 {
+    let total: u64 = 0u64
+    let dim: u32 = 4u32
+    while dim <= edge {
+        total = total + bondcore.level_bytes(dim, dim)
+        dim = dim * 2u32
+    }
+    total
+}
+
 // A 320x240 copy reads S from the 80x60 level and M from the whole 320x240 level.
 test "read_gives_the_level_for_the_class" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, bondnative.BondSys } {
@@ -300,6 +332,86 @@ test "want_then_pump_delivers_the_read" {
         assert r.class == bondcore.Class.M
         assert r.w == 320u32
         assert r.h == 240u32
-        assert r.data.len() == bondcore.level_bytes(320u32, 240u32)
+        // The worker hands the whole square page chain, not one level: the pool's slot is ready
+        // for `Window.upload_bc7` as it is.
+        assert r.data.len() == loader_page_bytes(512u32)
+    }
+}
+
+// The loader hands the page a whole square mip chain at the class edge, sized from the copy's
+// own level: 4..512 px for M, with `w`/`h` the 320x240 level the shader bounds the picture by.
+test "page_chain_is_the_size_the_page_takes" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, bondnative.BondSys } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("page-size")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        assert loader_have_ffmpeg()
+        let src: str = loader_make_jpeg(root, 320u32, 240u32, "photo.jpg") ?? ""
+        assert src.len > 0u64
+        let key: str = bondcore.copy_key(src)
+        assert Store.new(root.clone(), .None).build(src)
+        let page: PoolReady = Store.new(root.clone(), .None).page(key.clone(), bondcore.Class.M)
+        assert !loader_empty(page)
+        assert page.key == key
+        assert page.class == bondcore.Class.M
+        assert page.w == 320u32
+        assert page.h == 240u32
+        assert page.data.len() == loader_page_bytes(512u32)
+    }
+}
+
+// The chain starts at the 4 px level, a single 4x4 block, and its largest level is the class
+// edge's full square. Each page level carries the picture's nearest copy level's blocks.
+test "page_chain_starts_at_four_pixels" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, bondnative.BondSys } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("page-start")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        assert loader_have_ffmpeg()
+        let src: str = loader_make_jpeg(root, 320u32, 240u32, "photo.jpg") ?? ""
+        assert src.len > 0u64
+        let key: str = bondcore.copy_key(src)
+        assert Store.new(root.clone(), .None).build(src.clone())
+        let m_file: str = Store.new(root.clone(), .None).m_file(key.clone())
+        let raw: Vec<u8> = std.sys.Fs.read(m_file)?
+        let header: bondcore.CopyHeader = bondcore.read_header(raw.view_of()) ?? bondcore.CopyHeader {
+            date: 0i64, size: 0u64, width: 0u32, height: 0u32,
+            first_edge: 0u32, last_edge: 0u32, provisional: false,
+        }
+        let levels: Vec<bondcore.Level> = bondcore.levels(header.width, header.height, header.last_edge)
+        // A 4x4 level is one 16-byte block, and the page's chain starts there.
+        assert bondcore.level_bytes(4u32, 4u32) == 16u64
+        let page: PoolReady = Store.new(root.clone(), .None).page(key, bondcore.Class.M)
+        // The M page has 8 levels, so its first shows 320 >> 7 = 2 px and its second 320 >> 6 = 5.
+        let at2: u64 = loader_level_of(levels.view_of(), 2u32) ?? 0u64
+        let at5: u64 = loader_level_of(levels.view_of(), 5u32) ?? 0u64
+        let first: u64 = loader_block_at(raw.view_of(), levels.view_of(), at2, 0u64, 0u64)
+        assert std.bytes.eq(page.data.slice(0u64, 16u64).view_of(), raw.slice(first, first + 16u64).view_of())
+        let second: u64 = loader_block_at(raw.view_of(), levels.view_of(), at5, 0u64, 0u64)
+        assert std.bytes.eq(page.data.slice(16u64, 32u64).view_of(), raw.slice(second, second + 16u64).view_of())
+        // The last page level is a full 512 px square built from the 320 px top level's blocks.
+        let at_top: u64 = loader_level_of(levels.view_of(), 320u32) ?? 0u64
+        let last: u64 = loader_block_at(raw.view_of(), levels.view_of(), at_top, 59u64, 79u64)
+        let end: u64 = page.data.len()
+        assert std.bytes.eq(page.data.slice(end - 16u64, end).view_of(), raw.slice(last, last + 16u64).view_of())
+        assert end == loader_page_bytes(512u32)
+    }
+}
+
+// A key with no file behind it, or a class with no file at all, answers an empty page, not a trap.
+test "page_chain_of_a_missing_copy_is_empty" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("page-missing")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let key: str = bondcore.copy_key("/nope/never.jpg")
+        let page: PoolReady = Store.new(root.clone(), .None).page(key.clone(), bondcore.Class.M)
+        assert loader_empty(page)
+        assert page.key == key
+        assert page.class == bondcore.Class.M
+        // With no sharp root a K2 page has no `.bl` to read.
+        let sharp: str = std.path.join(root, "sharp")
+        let k2: PoolReady = Store.new(root.clone(), Option<str>.Some { value: sharp }).page(key, bondcore.Class.K2)
+        assert loader_empty(k2)
     }
 }

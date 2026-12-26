@@ -93,16 +93,76 @@ priv fn class_edge(c: bondcore.Class) -> u32 {
     }
 }
 
-/// The levels a copy file holds, smallest first: its chain between `first_edge` and `last_edge`.
-priv fn copy_levels(h: bondcore.CopyHeader) -> Vec<bondcore.Level> {
-    let out: Vec<bondcore.Level> = Vec.new()
+/// The long edge of a copy level.
+priv fn level_span(lv: bondcore.Level) -> u32 {
+    std.num.max(lv.w, lv.h)
+}
+
+/// A copy file's level chain, smallest first, and where each level starts in the file.
+priv struct CopyLayout {
+    levels: Vec<bondcore.Level>
+    starts: Vec<u64>
+}
+
+/// The level chain a copy file's header holds: its levels between `first_edge` and `last_edge`,
+/// smallest first, each with the offset it starts at after the 64-byte header. Every reader asks
+/// this once, so the offset arithmetic exists only here.
+priv fn copy_layout(h: bondcore.CopyHeader) -> CopyLayout {
+    let levels: Vec<bondcore.Level> = Vec.new()
     for lv in bondcore.levels(h.width, h.height, h.last_edge) {
-        let span: u32 = std.num.max(lv.w, lv.h)
+        let span: u32 = level_span(lv)
         if span >= h.first_edge && span <= h.last_edge {
-            out.push(lv)
+            levels.push(lv)
         }
     }
-    out
+    let starts: Vec<u64> = Vec.with_capacity(levels.len())
+    let at: u64 = LOADER_HEADER_BYTES
+    for lv in levels {
+        starts.push(at)
+        at = at + bondcore.level_bytes(lv.w, lv.h)
+    }
+    CopyLayout { levels, starts }
+}
+
+/// The level a class shows: the largest level whose long edge is at or under `edge`, else the
+/// smallest level. `read_copy` and the page chain's top both use it, so they show the same level.
+priv fn shown_level(levels: [bondcore.Level], edge: u32) -> u64 {
+    let chosen: u64 = 0u64
+    for i in 0..levels.len() {
+        if level_span(levels[i]) <= edge {
+            chosen = i
+        }
+    }
+    chosen
+}
+
+/// The level whose long edge is nearest `span`, the larger on a tie and never above `top`.
+priv fn nearest_level(levels: [bondcore.Level], span: u32, top: u64) -> u64 {
+    let best: u64 = 0u64
+    let gap: u32 = 0u32
+    let best_span: u32 = 0u32
+    for i in 0..(top + 1u64) {
+        let here_span: u32 = level_span(levels[i])
+        let here: u32 = if here_span >= span { here_span - span } else { span - here_span }
+        if i == 0u64 || here < gap || (here == gap && here_span > best_span) {
+            best = i
+            gap = here
+            best_span = here_span
+        }
+    }
+    best
+}
+
+/// The bytes a square page chain of `edge` takes: a 4x4 block per 4x4 texel, 4 px to `edge`,
+/// which is the C side's `bc7_chain_bytes` when every level is square and padded.
+priv fn page_bytes(edge: u32) -> u64 {
+    let total: u64 = 0u64
+    let dim: u32 = 4u32
+    while dim <= edge {
+        total = total + bondcore.level_bytes(dim, dim)
+        dim = dim * 2u32
+    }
+    total
 }
 
 /// The 64 header bytes of `path`, or `.None` when it is missing or not a copy file.
@@ -156,28 +216,96 @@ priv fn read_copy(key: str, path: str, c: bondcore.Class, edge: u32) -> PoolRead
         .Some(header) => header,
         .None => return empty_ready(key, c),
     }
-    let levels: Vec<bondcore.Level> = copy_levels(h)
-    if levels.len() == 0u64 { return empty_ready(key, c) }
-    let at: u64 = LOADER_HEADER_BYTES
-    let chosen: u64 = 0u64
-    let chosen_at: u64 = LOADER_HEADER_BYTES
-    for i in 0..levels.len() {
-        let lv: bondcore.Level = levels[i]
-        let span: u32 = std.num.max(lv.w, lv.h)
-        if span <= edge {
-            chosen = i
-            chosen_at = at
-        }
-        at = at + bondcore.level_bytes(lv.w, lv.h)
-    }
-    let lv: bondcore.Level = levels[chosen]
+    let layout: CopyLayout = copy_layout(h)
+    if layout.levels.len() == 0u64 { return empty_ready(key, c) }
+    let chosen: u64 = shown_level(layout.levels.view_of(), edge)
+    let lv: bondcore.Level = layout.levels[chosen]
     let cap: u64 = bondcore.level_bytes(lv.w, lv.h)
     let data: std.bytes.Bytes = std.bytes.Bytes.with_capacity(cap)
-    let got: u64 = try { std.sys.Fs.read_at(fd, chosen_at, cap, mut data)? } catch {
+    let got: u64 = try { std.sys.Fs.read_at(fd, layout.starts[chosen], cap, mut data)? } catch {
         std.sys.IoError { .. } => return empty_ready(key, c),
     }
     if got != cap { return empty_ready(key, c) }
     PoolReady { key: key.clone(), class: c, w: lv.w, h: lv.h, data: std.bytes.Bytes.into_vec(move data) }
+}
+
+/// The square page chain `Window.upload_bc7` takes for `c` from `path`: the copy's whole square
+/// mip chain, levels 4 px up to the class edge, smallest level first, every level `edge`² worth
+/// of blocks. Empty when the file is missing, foreign or short, as `read_copy` answers.
+///
+/// The page holds square mipmapped pages while a copy file stores the picture's own levels, so
+/// this lays each level's blocks across the square page level here. A photo whose aspect is not
+/// square fills the page the way a tile fills its cell: `grid-chrome` and `viewer-full` take the
+/// aspect from the level size `w`/`h`.
+priv fn read_page(key: str, path: str, c: bondcore.Class) -> PoolReady needs { std.sys.Fs } {
+    let edge: u32 = class_edge(c)
+    if edge < 4u32 { return empty_ready(key, c) }
+    let fd: std.os.Fd = try { std.sys.Fs.open(path, std.sys.OpenHow.Read)? } catch {
+        std.sys.IoError { .. } => return empty_ready(key, c),
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+    let h: bondcore.CopyHeader = match copy_head_fd(fd) {
+        .Some(header) => header,
+        .None => return empty_ready(key, c),
+    }
+    let layout: CopyLayout = copy_layout(h)
+    if layout.levels.len() == 0u64 { return empty_ready(key, c) }
+    // The class edge's own level is the top: the same level `read_copy` shows for the shader.
+    let top: u64 = shown_level(layout.levels.view_of(), edge)
+    let top_w: u32 = layout.levels[top].w
+    let top_h: u32 = layout.levels[top].h
+    let top_span: u32 = level_span(layout.levels[top])
+    let mips: u32 = 1u32
+    let dim: u32 = 4u32
+    while dim < edge {
+        dim = dim * 2u32
+        mips = mips + 1u32
+    }
+    // Pick the copy level each page level shows, then read the whole range they live in once.
+    let picks: Vec<u64> = Vec.with_capacity(mips.to_u64())
+    let low: u64 = layout.starts[top]
+    let high: u64 = low + bondcore.level_bytes(top_w, top_h)
+    for i in 0..mips {
+        // The page level this far down shows this far down the picture.
+        let want: u32 = std.num.max(top_span >> (mips - 1u32 - i), 1u32)
+        let at: u64 = nearest_level(layout.levels.view_of(), want, top)
+        picks.push(at)
+        let start: u64 = layout.starts[at]
+        let end: u64 = start + bondcore.level_bytes(layout.levels[at].w, layout.levels[at].h)
+        if start < low { low = start }
+        if end > high { high = end }
+    }
+    let body: std.bytes.Bytes = std.bytes.Bytes.with_capacity(high - low)
+    let got: u64 = try { std.sys.Fs.read_at(fd, low, high - low, mut body)? } catch {
+        std.sys.IoError { .. } => return empty_ready(key, c),
+    }
+    if got != high - low || body.len() != high - low { return empty_ready(key, c) }
+    let all: [u8] = body.view_of()
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for i in 0..mips {
+        let at: u64 = picks[i]
+        let level: bondcore.Level = layout.levels[at]
+        let page_dim: u32 = 4u32 << i.to_u8()
+        let blocks: u32 = page_dim / 4u32
+        let cols: u32 = (level.w + 3u32) / 4u32
+        let rows: u32 = (level.h + 3u32) / 4u32
+        let src: u64 = layout.starts[at] - low
+        let src_row: u64 = cols.to_u64() * 16u64
+        for r in 0..blocks {
+            let from_row: u32 = r * rows / blocks
+            for col in 0..blocks {
+                let from_col: u32 = col * cols / blocks
+                let first: u64 = src + from_row.to_u64() * src_row + from_col.to_u64() * 16u64
+                let last: u64 = first + 16u64
+                if last <= all.len {
+                    out.push_bytes(all[first..last])
+                }
+            }
+        }
+    }
+    // A page level the body could not fill would make the GPU read a short chain: refuse it.
+    if out.len() != page_bytes(edge) { return empty_ready(key, c) }
+    PoolReady { key: key.clone(), class: c, w: top_w, h: top_h, data: std.bytes.Bytes.into_vec(move out) }
 }
 
 /// The header of an already open copy file: the same 64-byte read `copy_head` does.
@@ -243,6 +371,17 @@ pub fn Store.l_file(s: Store, key: str) -> Option<str> {
 pub fn Store.read(s: Store, key: str, c: bondcore.Class) -> PoolReady needs { std.sys.Fs } {
     match copy_file(s, key.clone(), c) {
         .Some(path) => read_copy(key, path, c, class_edge(c)),
+        .None => empty_ready(key, c),
+    }
+}
+
+/// Reads the square page chain `Window.upload_bc7` takes for `key` at class `c`: the copy's whole
+/// square mip chain in one header read and one body read, with `w`/`h` the level `c` shows. Empty
+/// data and zero size for a missing, unreadable or refused copy, as `Store.read` answers. Every
+/// read here runs on a `Loader.work` fork, never on the thread drawing the window.
+pub fn Store.page(s: Store, key: str, c: bondcore.Class) -> PoolReady needs { std.sys.Fs } {
+    match copy_file(s, key.clone(), c) {
+        .Some(path) => read_page(key, path, c),
         .None => empty_ready(key, c),
     }
 }
@@ -457,7 +596,7 @@ priv fn loader_step(l: Loader) -> bool needs { std.sys.Fs, bondnative.BondSys } 
 priv fn loader_run(l: Loader, move work: LoaderWork) needs { std.sys.Fs, bondnative.BondSys } {
     match work {
         LoaderWork.Read { job } => {
-            let ready: PoolReady = read_copy(job.key.clone(), job.path, job.class, class_edge(job.class))
+            let ready: PoolReady = read_page(job.key.clone(), job.path, job.class)
             let sharp: bool = job.class == bondcore.Class.K1 || job.class == bondcore.Class.K2
             std.sync.Shared.with_mutex<LoaderState, ()>(l.state, |mut st| {
                 st.done.push(move ready)
