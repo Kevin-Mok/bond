@@ -360,6 +360,30 @@ test "page_chain_is_the_size_the_page_takes" {
     }
 }
 
+// A sharp copy can hold one level larger than its page edge (a 1600 px source for the 1024 page).
+// The bounds inside the page must be the fitted size, or the C side refuses `w > edge`.
+test "page_bounds_fit_the_page_edge" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, bondnative.BondSys } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("page-bounds")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        assert loader_have_ffmpeg()
+        let src: str = loader_make_jpeg(root, 1600u32, 1200u32, "photo.jpg") ?? ""
+        assert src.len > 0u64
+        let sharp: str = std.path.join(root.clone(), "sharp")
+        let key: str = bondcore.copy_key(src)
+        let store: Store = Store.new(root.clone(), Option<str>.Some { value: sharp })
+        assert store.build(src)
+        let page: PoolReady = store.page(key.clone(), bondcore.Class.K1)
+        assert !loader_empty(page)
+        assert page.key == key
+        assert page.class == bondcore.Class.K1
+        assert page.w == 1024u32
+        assert page.h == 768u32
+        assert page.data.len() == loader_page_bytes(1024u32)
+    }
+}
+
 // The chain starts at the 4 px level, a single 4x4 block, and its largest level is the class
 // edge's full square. Each page level carries the picture's nearest copy level's blocks.
 test "page_chain_starts_at_four_pixels" {

@@ -305,7 +305,10 @@ priv fn read_page(key: str, path: str, c: bondcore.Class) -> PoolReady needs { s
     }
     // A page level the body could not fill would make the GPU read a short chain: refuse it.
     if out.len() != page_bytes(edge) { return empty_ready(key, c) }
-    PoolReady { key: key.clone(), class: c, w: top_w, h: top_h, data: std.bytes.Bytes.into_vec(move out) }
+    // Bounds inside the square page: a sharp level can be larger than its page edge (a single
+    // 1600 px level shown by K1, whose page is 1024), and the C side refuses `w > edge`.
+    let (bound_w, bound_h): (u32, u32) = bondcore.fit(top_w, top_h, edge)
+    PoolReady { key: key.clone(), class: c, w: bound_w, h: bound_h, data: std.bytes.Bytes.into_vec(move out) }
 }
 
 /// The header of an already open copy file: the same 64-byte read `copy_head` does.
