@@ -338,11 +338,15 @@ pub fn Store.read(s: Store, key: str, c: bondcore.Class) -> PoolReady
 pub fn Store.build(s: Store, src: str) -> bool
 pub struct Loader
 pub fn Loader.new(store: Store) -> Loader
-pub fn Loader.want(mut l: Loader, job: PoolJob)
+pub fn Loader.share(l: Loader) -> Loader
+pub fn Loader.work(move l: Loader)
+pub fn Loader.want(mut l: Loader, job: PoolJob) needs { std.sys.Clock }
 pub fn Loader.build(mut l: Loader, src: str, now_ms: u64)
 pub fn Loader.pump(mut l: Loader) -> Vec<PoolReady>
-pub fn Loader.close(mut l: Loader)
+pub fn Loader.close(move l: Loader)
 ```
+
+0.0.22 has no detached task: `fork` is refused outside a lexical `scope`, so the app opens the scope and forks four `Loader.work(Loader.share(loader))`, and `close(move l)` stops and wakes every worker before the scope joins them. `Loader.want` needs a `Clock`. With no sharp root, a K1 or K2 job answers an empty read at once, so a pool slot is marked failed rather than staying handed forever.
 
 Class edges: S 128, M 512, K1 1024, K2 2048. S and M read `.bm`; K1 and K2 read `.bl`. A read picks the largest level whose long edge is at or under the class edge, else the smallest. Known gaps carried to later cards: EXIF orientation is read but copies are not rotated yet; `--cache` tree mode; scenes and bench.
 
