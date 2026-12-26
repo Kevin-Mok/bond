@@ -1,0 +1,177 @@
+/// Copy names, the shared thumbnail cache, and the level chain a copy file holds.
+/// New in Bond. The MD5 and freedesktop naming follow `ranger-blood/core/thumbs.blood`;
+/// the copy key is the same MD5 of the file's URI that the shared cache uses.
+namespace bondcore
+
+/// `md5_shift`'s rounds, as RFC 1321 fixes them.
+priv fn md5_shift() -> [u32; 64] {
+    [7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
+     5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
+     4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
+     6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21]
+}
+
+/// The sine constants RFC 1321 lists.
+priv fn md5_sine() -> [u32; 64] {
+    [0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
+     0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
+     0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
+     0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed, 0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a,
+     0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
+     0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
+     0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
+     0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391]
+}
+
+/// Little-endian u32 at `at`.
+priv fn thumb_le32(v: [u8], at: u64) -> u32 {
+    v[at].to_u32() | (v[at + 1].to_u32() << 8) | (v[at + 2].to_u32() << 16) | (v[at + 3].to_u32() << 24)
+}
+
+/// One lowercase hex digit byte, 0 to 15.
+priv fn thumb_hex_digit(n: u8) -> u8 { if n < 10 { 48 + n } else { 87 + n } }
+
+/// Appends one unfixed word as eight lowercase hex digits, low byte first.
+priv fn thumb_push_hex_le(mut out: std.bytes.Bytes, w: u32) {
+    for k in 0..4u32 {
+        let byte: u8 = ((w >> (8 * k)) & 255).to_u8()
+        out.push_byte(thumb_hex_digit(byte >> 4))
+        out.push_byte(thumb_hex_digit(byte & 15))
+    }
+}
+
+/// MD5 (RFC 1321) of `bytes`, as 32 lowercase hex digits.
+pub fn md5_hex(bytes: [u8]) -> str {
+    let m: std.bytes.Bytes = std.bytes.Bytes.new()
+    m.push_bytes(bytes)
+    m.push_byte(128)
+    while m.len() % 64u64 != 56u64 { m.push_byte(0) }
+    m.push_u64_le(bytes.len * 8u64)
+    let v: [u8] = m.view_of()
+    let s: [u32; 64] = md5_shift()
+    let k: [u32; 64] = md5_sine()
+    let a0: u32 = 0x67452301
+    let b0: u32 = 0xefcdab89
+    let c0: u32 = 0x98badcfe
+    let d0: u32 = 0x10325476
+    for blk in 0..v.len / 64u64 {
+        let w: Vec<u32> = Vec.new()
+        for j in 0..16u64 {
+            w.push(thumb_le32(v, blk * 64u64 + 4u64 * j))
+        }
+        let a: u32 = a0
+        let b: u32 = b0
+        let c: u32 = c0
+        let d: u32 = d0
+        for i in 0..64u64 {
+            let f: u32 = 0u32
+            let g: u64 = 0u64
+            if i < 16u64 {
+                f = (b & c) | (~b & d)
+                g = i
+            } else if i < 32u64 {
+                f = (d & b) | (~d & c)
+                g = (5u64 * i + 1u64) % 16u64
+            } else if i < 48u64 {
+                f = b ^ c ^ d
+                g = (3u64 * i + 5u64) % 16u64
+            } else {
+                f = c ^ (b | ~d)
+                g = (7u64 * i) % 16u64
+            }
+            let t: u32 = d
+            d = c
+            c = b
+            b = b.wrapping_add(a.wrapping_add(f).wrapping_add(k[i]).wrapping_add(w[g]).rotate_left(s[i]))
+            a = t
+        }
+        a0 = a0.wrapping_add(a)
+        b0 = b0.wrapping_add(b)
+        c0 = c0.wrapping_add(c)
+        d0 = d0.wrapping_add(d)
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    thumb_push_hex_le(mut out, a0)
+    thumb_push_hex_le(mut out, b0)
+    thumb_push_hex_le(mut out, c0)
+    thumb_push_hex_le(mut out, d0)
+    out.to_str() ?? ""
+}
+
+/// The copy key of `abs`: the MD5 of the path's UTF-8 bytes.
+pub fn copy_key(abs: str) -> str {
+    md5_hex(std.bytes.of_str(abs).view_of())
+}
+
+/// Where a copy of `key` with extension `ext` lives under `root`: `<root>/<first two digits>/`.
+/// Only names the path; it never touches the disk.
+pub fn copy_path(root: str, key: str, ext: str) -> str {
+    let folder: str = if key.len >= 2u64 { key[0..2u64].clone() } else { key.clone() }
+    let file: str = "${key}.${ext}"
+    std.path.join(copy_root(root), std.path.join(folder, file))
+}
+
+/// `root` without trailing separators, keeping the root separator so a join never doubles it.
+priv fn copy_root(root: str) -> str {
+    let end: u64 = std.path.trim_slashes(root)
+    if end == 0u64 { "/" } else if end == root.len { root.clone() } else { root[0..end].clone() }
+}
+
+/// One uppercase digit for a percent-encoded byte.
+priv fn thumb_upper_digit(n: u8) -> u8 { if n < 10 { 48 + n } else { 55 + n } }
+
+/// True for every byte a file URI may carry unescaped, as Fondly and ranger-blood list it.
+priv fn thumb_uri_safe(b: u8) -> bool {
+    if (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8) { return true }
+    let extra: str = "!$&'()*+,-./:=@_~"
+    for i in 0..extra.len {
+        if extra.byte(i) == b { return true }
+    }
+    false
+}
+
+/// The freedesktop file URI of `abs`: `file://` then every byte outside the unreserved set,
+/// percent-encoded with uppercase digits. On a plain ASCII path this is exactly `"file://" + abs`.
+priv fn thumb_file_uri(abs: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str("file://")
+    for b in std.bytes.of_str(abs) {
+        if thumb_uri_safe(b) {
+            out.push_byte(b)
+        } else {
+            out.push_byte(37)
+            out.push_byte(thumb_upper_digit(b >> 4))
+            out.push_byte(thumb_upper_digit(b & 15))
+        }
+    }
+    out.to_str() ?? ""
+}
+
+/// The freedesktop size folder for `edge`: the smallest name at or above it, `xx-large` past 1024.
+priv fn thumb_size(edge: u32) -> str {
+    if edge <= 128u32 {
+        "normal"
+    } else if edge <= 256u32 {
+        "large"
+    } else if edge <= 512u32 {
+        "x-large"
+    } else {
+        "xx-large"
+    }
+}
+
+/// Where the thumbnail of `abs` belongs in the shared cache: `<cache>/<size>/<md5 of the URI>.png`.
+pub fn thumb_path(cache: str, abs: str, edge: u32) -> str {
+    let file: str = "${md5_hex(std.bytes.of_str(thumb_file_uri(abs)).view_of())}.png"
+    std.path.join(copy_root(cache), std.path.join(thumb_size(edge), file))
+}
+
+/// The thumbnail path, when that file exists and holds at least one byte. `.None` otherwise.
+pub fn thumb_ready(cache: str, abs: str, edge: u32) -> Option<str> needs { std.sys.Fs } {
+    let path: str = thumb_path(cache, abs, edge)
+    let st: std.sys.Stat = try { std.sys.Fs.stat(path)? } catch {
+        std.sys.IoError { .. } => return .None,
+    }
+    if st.len == 0u64 { return .None }
+    .Some(path)
+}

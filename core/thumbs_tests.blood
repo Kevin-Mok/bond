@@ -1,0 +1,76 @@
+/// The copy key, the copy path and the shared thumbnail name, from `plans/bond.md`.
+/// Every file here is generated in a `TempDir`; no real photo is ever named.
+namespace bondcore
+
+// RFC 1321's two published vectors, plus the emptier ones.
+test "md5_matches_the_rfc_vectors" {
+    assert md5_hex([]) == "d41d8cd98f00b204e9800998ecf8427e"
+    assert md5_hex(std.bytes.of_str("abc").view_of()) == "900150983cd24fb0d6963f7d28e17f72"
+    assert md5_hex(std.bytes.of_str("a").view_of()) == "0cc175b9c0f1b6a831c399e269772661"
+    assert md5_hex(std.bytes.of_str("message digest").view_of()) == "f96b697d7cb7938d525a2f31aaf161d0"
+}
+
+// The key is the MD5 of the path's own bytes, not the URI's.
+test "copy_key_is_the_paths_md5" {
+    let key: str = copy_key("/photos/a.jpg")
+    assert key.len == 32u64
+    assert key == "92d7b1386dab0acb3268f76b725eaadb"
+    assert key == md5_hex(std.bytes.of_str("/photos/a.jpg").view_of())
+    assert copy_key("/photos/b.jpg") != key
+}
+
+// The first two key digits are the folder, and no root ever doubles its separator.
+test "copy_paths_use_the_first_two_key_digits" {
+    let key: str = "de499b6ef520fc600a513da985adcc05"
+    assert copy_path("/c/m", key, "bm") == "/c/m/de/de499b6ef520fc600a513da985adcc05.bm"
+    assert copy_path("/c/m/", key, "bm") == "/c/m/de/de499b6ef520fc600a513da985adcc05.bm"
+    assert copy_path("/", key, "bl") == "/de/de499b6ef520fc600a513da985adcc05.bl"
+    assert !copy_path("/c/m", key, "bm").contains("//")
+    assert copy_path("/", key, "bm").starts_with("/de/de499")
+}
+
+// One known path, against the MD5 of its freedesktop URI.
+test "thumb_path_is_the_freedesktop_name" {
+    assert thumb_path("/c", "/photos/a.jpg", 256)
+        == "/c/large/de499b6ef520fc600a513da985adcc05.png"
+    assert thumb_path("/c", "/photos/a.jpg", 128)
+        == "/c/normal/de499b6ef520fc600a513da985adcc05.png"
+    assert thumb_path("/c/", "/photos/a.jpg", 1024)
+        == "/c/xx-large/de499b6ef520fc600a513da985adcc05.png"
+}
+
+// A space and a non-ASCII byte are percent-encoded before the MD5, as Fondly writes the URI.
+test "thumb_paths_escape_the_uri_bytes" {
+    assert thumb_path("/c", "/tmp/a b/xé.jpg", 512)
+        == "/c/x-large/d4e94ff48ae7fb28aa15c0782d23ac78.png"
+}
+
+// Size names follow the smallest name at or above the edge, and stop at `xx-large`.
+test "thumb_sizes_follow_the_edge" {
+    assert thumb_path("/c", "/a.jpg", 64).contains("/normal/")
+    assert thumb_path("/c", "/a.jpg", 129).contains("/large/")
+    assert thumb_path("/c", "/a.jpg", 257).contains("/x-large/")
+    assert thumb_path("/c", "/a.jpg", 513).contains("/xx-large/")
+    assert thumb_path("/c", "/a.jpg", 4096).contains("/xx-large/")
+}
+
+test "thumb_ready_needs_a_non_empty_file" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("thumb-ready")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let cache: str = std.path.join(root, "cache")
+        let photo: str = std.path.join(root, "a.jpg")
+        let path: str = thumb_path(cache, photo, 256)
+        assert thumb_ready(cache, photo, 256).is_none()
+        let dir: str = std.path.parent(path) ?? ""
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write_atomic(path, [])?
+        assert thumb_ready(cache, photo, 256).is_none()
+        std.sys.Fs.write_atomic(path, [1u8, 2u8])?
+        match thumb_ready(cache, photo, 256) {
+            .Some(found) => assert found == path,
+            .None => assert false,
+        }
+    }
+}

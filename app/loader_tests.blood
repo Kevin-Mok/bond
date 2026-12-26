@@ -1,0 +1,285 @@
+/// The copy store and the background loader, from `plans/bond.md`: one level per class,
+/// empty data for a broken copy, both files built from one source, and a read through the
+/// workers. Every picture is generated into a `TempDir`; no real photo is named.
+namespace bond
+
+/// A one-frame `testsrc` JPEG of `w` by `h`, or `.None` when `ffmpeg` is missing or fails.
+priv fn loader_make_jpeg(dir: str, w: u32, h: u32, name: str) -> Option<str> needs { std.sys.Process } {
+    let path: str = std.path.join(dir, name)
+    let cmd: std.sys.Command = std.sys.command("ffmpeg")
+    std.sys.arg(mut cmd, "-y")
+    std.sys.arg(mut cmd, "-v")
+    std.sys.arg(mut cmd, "error")
+    std.sys.arg(mut cmd, "-f")
+    std.sys.arg(mut cmd, "lavfi")
+    std.sys.arg(mut cmd, "-i")
+    std.sys.arg(mut cmd, "testsrc=size=${w}x${h}")
+    std.sys.arg(mut cmd, "-frames:v")
+    std.sys.arg(mut cmd, "1")
+    std.sys.arg(mut cmd, "-q:v")
+    std.sys.arg(mut cmd, "2")
+    std.sys.arg(mut cmd, path)
+    let _made: std.sys.Output = try { std.sys.Process.run(cmd)? } catch {
+        std.sys.IoError { .. } => return .None,
+        std.sys.Nonzero { .. } => return .None,
+    }
+    .Some(path)
+}
+
+/// Whether `ffmpeg` runs here. A test that cannot make its picture fails on this line.
+priv fn loader_have_ffmpeg() -> bool needs { std.sys.Process } {
+    let cmd: std.sys.Command = std.sys.command("ffmpeg")
+    std.sys.arg(mut cmd, "-version")
+    let ok: bool = try { let _v: std.sys.Output = std.sys.Process.run(cmd)?; true } catch {
+        std.sys.IoError { .. } => false,
+        std.sys.Nonzero { .. } => false,
+    }
+    ok
+}
+
+/// The header a copy file starts with, or `.None` when it is missing or not a copy file.
+priv fn loader_header(path: str) -> Option<bondcore.CopyHeader> needs { std.sys.Fs } {
+    let bytes: Vec<u8> = try { std.sys.Fs.read(path)? } catch {
+        std.sys.IoError { .. } => return .None,
+    }
+    bondcore.read_header(bytes.view_of())
+}
+
+/// Whether `path` exists at all.
+priv fn loader_exists(path: str) -> bool needs { std.sys.Fs } {
+    let st: std.sys.Stat = try { std.sys.Fs.stat(path)? } catch {
+        std.sys.IoError { .. } => return false,
+    }
+    let _ = st
+    true
+}
+
+/// The size and date an empty `PoolReady` is not allowed to carry.
+priv fn loader_empty(r: PoolReady) -> bool {
+    r.w == 0u32 && r.h == 0u32 && r.data.len() == 0u64
+}
+
+// A 320x240 copy reads S from the 80x60 level and M from the whole 320x240 level.
+test "read_gives_the_level_for_the_class" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, bondnative.BondSys } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("read-level")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        assert loader_have_ffmpeg()
+        let src: str = loader_make_jpeg(root, 320u32, 240u32, "photo.jpg") ?? ""
+        assert src.len > 0u64
+        let key: str = bondcore.copy_key(src)
+        let store: Store = Store.new(root.clone(), .None)
+        assert store.build(src)
+        let small: PoolReady = Store.new(root.clone(), .None).read(key.clone(), .S)
+        assert !loader_empty(small)
+        assert small.key == key
+        assert small.class == bondcore.Class.S
+        assert small.w == 80u32
+        assert small.h == 60u32
+        assert small.data.len() == bondcore.level_bytes(80u32, 60u32)
+        let medium: PoolReady = Store.new(root.clone(), .None).read(key.clone(), .M)
+        assert !loader_empty(medium)
+        assert medium.w == 320u32
+        assert medium.h == 240u32
+        assert medium.data.len() == bondcore.level_bytes(320u32, 240u32)
+    }
+}
+
+// A key with no file behind it answers empty data, not a trap.
+test "read_of_a_missing_copy_is_empty" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, bondnative.BondSys } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("read-missing")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let key: str = bondcore.copy_key("/nope/never.jpg")
+        let r: PoolReady = Store.new(root.clone(), .None).read(key.clone(), .M)
+        assert loader_empty(r)
+        assert r.key == key
+        assert r.class == bondcore.Class.M
+        let sharp: str = std.path.join(root.clone(), "sharp")
+        let k2: PoolReady = Store.new(root.clone(), Option<str>.Some { value: sharp }).read(key.clone(), .K2)
+        assert loader_empty(k2)
+    }
+}
+
+// A wrong magic, a short file and a level the file does not hold are all no copy at all.
+test "read_refuses_a_broken_header" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("read-broken")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let key: str = bondcore.copy_key("/tmp/broken.jpg")
+        let file: str = Store.new(root.clone(), .None).m_file(key.clone())
+        let dir: str = std.path.parent(file) ?? ""
+        std.sys.Fs.make_dir_all(dir)?
+        let wrong: Vec<u8> = Vec.filled(64u64, 0u8)
+        wrong[0] = 66u8
+        wrong[1] = 78u8
+        wrong[2] = 68u8
+        wrong[3] = 88u8
+        std.sys.Fs.write_atomic(file.clone(), wrong.view_of())?
+        assert loader_empty(Store.new(root.clone(), .None).read(key.clone(), .M))
+        std.sys.Fs.write_atomic(file.clone(), [66u8, 78u8, 68u8])?
+        assert loader_empty(Store.new(root.clone(), .None).read(key.clone(), .M))
+        let short_level: Vec<u8> = bondcore.write_header(bondcore.CopyHeader {
+            date: 1i64,
+            size: 10u64,
+            width: 128u32,
+            height: 128u32,
+            first_edge: 128u32,
+            last_edge: 128u32,
+            provisional: false,
+        })
+        std.sys.Fs.write_atomic(file, short_level.view_of())?
+        assert loader_empty(Store.new(root.clone(), .None).read(key, .M))
+    }
+}
+
+// A 320x240 source builds its `.bm` and, with no sharp root, no `.bl` anywhere.
+test "build_writes_the_medium_copy_and_no_sharp_copy_without_a_root" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, bondnative.BondSys } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("build-medium")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        assert loader_have_ffmpeg()
+        let src: str = loader_make_jpeg(root, 320u32, 240u32, "photo.jpg") ?? ""
+        assert src.len > 0u64
+        let key: str = bondcore.copy_key(src)
+        assert Store.new(root.clone(), .None).build(src)
+        let m_file: str = Store.new(root.clone(), .None).m_file(key.clone())
+        assert loader_exists(m_file)
+        let h: bondcore.CopyHeader = loader_header(m_file) ?? bondcore.CopyHeader {
+            date: 0i64, size: 0u64, width: 0u32, height: 0u32,
+            first_edge: 0u32, last_edge: 0u32, provisional: false,
+        }
+        assert h.width == 320u32
+        assert h.height == 240u32
+        assert h.last_edge == 320u32
+        assert std.sys.Fs.stat(src)?.len == h.size
+        let sharp: str = std.path.join(root, "sharp")
+        let would_be: Option<str> = Store.new(root.clone(), .Some(sharp)).l_file(key)
+        match would_be {
+            .Some(path) => assert !loader_exists(path),
+            .None => assert false,
+        }
+    }
+}
+
+// With a sharp root a 1600x1200 source also gets its `.bl`, and both files carry its stamp.
+test "build_writes_both_copies_with_a_sharp_root" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, bondnative.BondSys } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("build-sharp")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        assert loader_have_ffmpeg()
+        let src: str = loader_make_jpeg(root, 1600u32, 1200u32, "photo.jpg") ?? ""
+        assert src.len > 0u64
+        let sharp: str = std.path.join(root, "sharp")
+        let key: str = bondcore.copy_key(src)
+        assert Store.new(root.clone(), .Some(sharp.clone())).build(src)
+        let st: std.sys.Stat = std.sys.Fs.stat(src)?
+        let m_file: str = Store.new(root.clone(), .Some(sharp.clone())).m_file(key.clone())
+        let l_file: Option<str> = Store.new(root.clone(), .Some(sharp.clone())).l_file(key)
+        assert loader_exists(m_file)
+        match l_file {
+            .Some(path) => {
+                assert loader_exists(path.clone())
+                let l: bondcore.CopyHeader = loader_header(path) ?? bondcore.CopyHeader {
+                    date: 0i64, size: 0u64, width: 0u32, height: 0u32,
+                    first_edge: 0u32, last_edge: 0u32, provisional: false,
+                }
+                assert l.date == st.modified.ns
+                assert l.size == st.len
+                assert l.last_edge == 1600u32
+            },
+            .None => assert false,
+        }
+        let m: bondcore.CopyHeader = loader_header(m_file) ?? bondcore.CopyHeader {
+            date: 0i64, size: 0u64, width: 0u32, height: 0u32,
+            first_edge: 0u32, last_edge: 0u32, provisional: false,
+        }
+        assert m.width == 512u32
+        assert m.date == st.modified.ns
+        assert m.size == st.len
+    }
+}
+
+// A changed source makes the copy stale, and the next build follows its new size.
+test "a_stale_copy_is_rebuilt" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, bondnative.BondSys } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("stale")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        assert loader_have_ffmpeg()
+        let src: str = loader_make_jpeg(root, 320u32, 240u32, "photo.jpg") ?? ""
+        assert src.len > 0u64
+        let key: str = bondcore.copy_key(src)
+        assert Store.new(root.clone(), .None).build(src.clone())
+        let m_file: str = Store.new(root.clone(), .None).m_file(key.clone())
+        let first: bondcore.CopyHeader = loader_header(m_file.clone()) ?? bondcore.CopyHeader {
+            date: 0i64, size: 0u64, width: 0u32, height: 0u32,
+            first_edge: 0u32, last_edge: 0u32, provisional: false,
+        }
+        let changed: Option<str> = loader_make_jpeg(root, 200u32, 150u32, "photo.jpg")
+        assert changed.is_some()
+        assert Store.new(root.clone(), .None).build(src)
+        let st: std.sys.Stat = std.sys.Fs.stat(src)?
+        let second: bondcore.CopyHeader = loader_header(m_file) ?? bondcore.CopyHeader {
+            date: 0i64, size: 0u64, width: 0u32, height: 0u32,
+            first_edge: 0u32, last_edge: 0u32, provisional: false,
+        }
+        assert second.size == st.len
+        assert second.date == st.modified.ns
+        assert second.width == 200u32
+        assert second.height == 150u32
+        assert first.size != second.size || first.width != second.width
+    }
+}
+
+// One real read through the worker forks, drained well inside five seconds.
+test "want_then_pump_delivers_the_read" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, bondnative.BondSys, std.sys.Clock.Fixed, std.tasks.PoolTasks } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("pump")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        assert loader_have_ffmpeg()
+        let src: str = loader_make_jpeg(root, 320u32, 240u32, "photo.jpg") ?? ""
+        assert src.len > 0u64
+        let key: str = bondcore.copy_key(src)
+        assert Store.new(root.clone(), .None).build(src)
+        let main: Loader = Loader.new(Store.new(root.clone(), .None))
+        let got: Vec<PoolReady> = Vec.new()
+        scope {
+            let work: Loader = Loader.share(main)
+            let w1: std.tasks.Task<(), std.tasks.NoError> = fork { Loader.work(Loader.share(main)) }
+            let w2: std.tasks.Task<(), std.tasks.NoError> = fork { Loader.work(Loader.share(main)) }
+            let w3: std.tasks.Task<(), std.tasks.NoError> = fork { Loader.work(Loader.share(main)) }
+            let w4: std.tasks.Task<(), std.tasks.NoError> = fork { Loader.work(Loader.share(main)) }
+            work.want(PoolJob { key: key.clone(), class: bondcore.Class.M })
+            let waited: u64 = 0u64
+            while got.len() == 0u64 && waited < 5000u64 {
+                got = work.pump()
+                if got.len() == 0u64 {
+                    let _ = try { std.tasks.sleep(std.time.millis(5))? } catch {
+                        std.tasks.Cancelled { .. } => {},
+                    }
+                    waited = waited + 5u64
+                }
+            }
+            work.close()
+            let _ = std.tasks.Task.join_ok(move w1)
+            let _ = std.tasks.Task.join_ok(move w2)
+            let _ = std.tasks.Task.join_ok(move w3)
+            let _ = std.tasks.Task.join_ok(move w4)
+            main.close()
+        }
+        assert got.len() == 1u64
+        let r: PoolReady = got[0u64]
+        assert r.key == key
+        assert r.class == bondcore.Class.M
+        assert r.w == 320u32
+        assert r.h == 240u32
+        assert r.data.len() == bondcore.level_bytes(320u32, 240u32)
+    }
+}

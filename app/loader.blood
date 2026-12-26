@@ -1,0 +1,472 @@
+/// Reading the BC7 copies from disk and building them in the background.
+///
+/// `Store` maps a copy key to its two files and reads one level per class. `Loader` keeps the
+/// read queue, the finished reads and the background builds in shared state so the window loop
+/// only drains what is done; the reads themselves run on `Loader.work` forks.
+///
+/// 0.0.22's structured concurrency has no detached task: a `fork` needs a lexical `scope` that
+/// joins it, so a `Loader` cannot own threads and also be closed from another function. The
+/// closest documented shape is `ranger-blood`'s: the caller opens the scope and forks
+/// `Loader.work(Loader.share(l))`; `Loader.close` sets the stop flag and wakes every worker,
+/// and the scope's exit joins them.
+namespace bond
+
+/// A copy file's header is this many bytes; the levels follow it.
+priv const LOADER_HEADER_BYTES: u64 = 64u64
+/// The USB drive's two read slots, shared by every `.bl` read and every background build.
+priv const LOADER_BL_SLOTS: u64 = 2u64
+/// Background building waits this long after the last request from the screen.
+priv const LOADER_QUIET_MS: u64 = 500u64
+/// The byte a worker's wake channel carries. Its value never matters.
+priv const LOADER_WAKE: u8 = 1u8
+
+/// The two copy folders a window reads from. `m_root` is `<cache>/m`; `sharp_root` is the
+/// configured sharp folder, absent when no sharp copies are kept.
+pub struct Store {
+    m_root: str
+    sharp_root: Option<str>
+}
+
+/// One `Loader` handle. Every worker holds its own via `Loader.share`.
+pub struct Loader {
+    priv state: std.sync.Shared<std.sync.Mutex<LoaderState>>
+}
+
+/// One copy to read, with the file its class uses already named.
+priv struct ReadJob { key: str, class: bondcore.Class, path: str }
+
+/// One source to build both copies of. The paths are fixed when it is queued.
+priv struct BuildJob { src: str, m_file: str, l_file: Option<str> }
+
+/// A worker's wake channel, kept so any caller can wake it.
+priv struct LoaderWorker { sink: std.sync.Sink<u8> }
+
+/// Everything the workers and the window share. Only ever touched under its mutex.
+priv struct LoaderState {
+    store: Store
+    reads: Vec<ReadJob>
+    builds: Vec<BuildJob>
+    done: Vec<PoolReady>
+    workers: Vec<LoaderWorker>
+    closed: bool
+    /// How many of the two `LOADER_BL_SLOTS` are in use right now.
+    bl_running: u64
+    /// The millisecond clock reading of the last `want`, for the background build gate.
+    last_want_ms: u64
+}
+
+/// The work one worker takes next.
+priv enum LoaderWork { Read { job: ReadJob }, Build { job: BuildJob } }
+
+// ---- the copy paths ------------------------------------------------------------
+
+/// A copy of `s`'s folders, so a shared state can be read without holding its strings.
+priv fn store_clone(s: Store) -> Store {
+    Store {
+        m_root: s.m_root.clone(),
+        sharp_root: match s.sharp_root {
+            .Some(root) => .Some(root.clone()),
+            .None => .None,
+        },
+    }
+}
+
+/// The file class `c` reads: `.bm` for S and M, `.bl` for K1 and K2, none for the original.
+priv fn copy_file(s: Store, key: str, c: bondcore.Class) -> Option<str> {
+    match c {
+        .S => .Some(Store.m_file(s, key)),
+        .M => .Some(Store.m_file(s, key)),
+        .K1 => Store.l_file(s, key),
+        .K2 => Store.l_file(s, key),
+        .Full => .None,
+    }
+}
+
+/// The long edge a class draws up to.
+priv fn class_edge(c: bondcore.Class) -> u32 {
+    match c {
+        .S => 128u32,
+        .M => 512u32,
+        .K1 => 1024u32,
+        .K2 => 2048u32,
+        .Full => 0u32,
+    }
+}
+
+/// The levels a copy file holds, smallest first: its chain between `first_edge` and `last_edge`.
+priv fn copy_levels(h: bondcore.CopyHeader) -> Vec<bondcore.Level> {
+    let out: Vec<bondcore.Level> = Vec.new()
+    for lv in bondcore.levels(h.width, h.height, h.last_edge) {
+        let span: u32 = std.num.max(lv.w, lv.h)
+        if span >= h.first_edge && span <= h.last_edge {
+            out.push(lv)
+        }
+    }
+    out
+}
+
+/// The 64 header bytes of `path`, or `.None` when it is missing or not a copy file.
+priv fn copy_head(path: str) -> Option<bondcore.CopyHeader> needs { std.sys.Fs } {
+    let fd: std.os.Fd = try { std.sys.Fs.open(path, std.sys.OpenHow.Read)? } catch {
+        std.sys.IoError { .. } => return .None,
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+    let head: std.bytes.Bytes = std.bytes.Bytes.with_capacity(LOADER_HEADER_BYTES)
+    let got: u64 = try { std.sys.Fs.read_at(fd, 0u64, LOADER_HEADER_BYTES, mut head)? } catch {
+        std.sys.IoError { .. } => return .None,
+    }
+    if got < LOADER_HEADER_BYTES || head.len() < LOADER_HEADER_BYTES { return .None }
+    bondcore.read_header(head.view_of())
+}
+
+/// True when `path` exists and its header carries the source's own size and date.
+priv fn copy_stamp_ok(path: str, st: std.sys.Stat) -> bool needs { std.sys.Fs } {
+    match copy_head(path) {
+        .Some(h) => h.date == st.modified.ns && h.size == st.len,
+        .None => false,
+    }
+}
+
+/// True when `path` exists at all. A sharp copy a build never wrote (the source has no sharp
+/// level) is not a reason to rebuild: the `.bm` already carries the same source stamp.
+priv fn copy_exists(path: str) -> bool needs { std.sys.Fs } {
+    let st: std.sys.Stat = try { std.sys.Fs.stat(path)? } catch {
+        std.sys.IoError { .. } => return false,
+    }
+    let _ = st
+    true
+}
+
+// ---- reading one level ---------------------------------------------------------
+
+/// A failed or refused copy: the pool treats empty data as a failed copy.
+priv fn empty_ready(key: str, c: bondcore.Class) -> PoolReady {
+    PoolReady { key: key.clone(), class: c, w: 0u32, h: 0u32, data: Vec.new() }
+}
+
+/// The level `c` shows from `path`: the largest level whose long edge is at or under the
+/// class edge, else the smallest level. Empty when the file is missing, is not a copy file,
+/// or does not hold the level it names.
+priv fn read_copy(key: str, path: str, c: bondcore.Class, edge: u32) -> PoolReady needs { std.sys.Fs } {
+    let fd: std.os.Fd = try { std.sys.Fs.open(path, std.sys.OpenHow.Read)? } catch {
+        std.sys.IoError { .. } => return empty_ready(key, c),
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+    let h: bondcore.CopyHeader = match copy_head_fd(fd) {
+        .Some(header) => header,
+        .None => return empty_ready(key, c),
+    }
+    let levels: Vec<bondcore.Level> = copy_levels(h)
+    if levels.len() == 0u64 { return empty_ready(key, c) }
+    let at: u64 = LOADER_HEADER_BYTES
+    let chosen: u64 = 0u64
+    let chosen_at: u64 = LOADER_HEADER_BYTES
+    for i in 0..levels.len() {
+        let lv: bondcore.Level = levels[i]
+        let span: u32 = std.num.max(lv.w, lv.h)
+        if span <= edge {
+            chosen = i
+            chosen_at = at
+        }
+        at = at + bondcore.level_bytes(lv.w, lv.h)
+    }
+    let lv: bondcore.Level = levels[chosen]
+    let cap: u64 = bondcore.level_bytes(lv.w, lv.h)
+    let data: std.bytes.Bytes = std.bytes.Bytes.with_capacity(cap)
+    let got: u64 = try { std.sys.Fs.read_at(fd, chosen_at, cap, mut data)? } catch {
+        std.sys.IoError { .. } => return empty_ready(key, c),
+    }
+    if got != cap { return empty_ready(key, c) }
+    PoolReady { key: key.clone(), class: c, w: lv.w, h: lv.h, data: std.bytes.Bytes.into_vec(move data) }
+}
+
+/// The header of an already open copy file: the same 64-byte read `copy_head` does.
+priv fn copy_head_fd(fd: std.os.Fd) -> Option<bondcore.CopyHeader> needs { std.sys.Fs } {
+    let head: std.bytes.Bytes = std.bytes.Bytes.with_capacity(LOADER_HEADER_BYTES)
+    let got: u64 = try { std.sys.Fs.read_at(fd, 0u64, LOADER_HEADER_BYTES, mut head)? } catch {
+        std.sys.IoError { .. } => return .None,
+    }
+    if got < LOADER_HEADER_BYTES || head.len() < LOADER_HEADER_BYTES { return .None }
+    bondcore.read_header(head.view_of())
+}
+
+// ---- building both copies -----------------------------------------------------
+
+/// Builds `m_file` and, when a sharp root is set, `l_file` from `src`. Skips the decode when
+/// both files already carry the source's size and nanosecond date (a sharp file the source
+/// never had is not stale). Returns whether a readable `.bm` exists afterwards.
+priv fn build_pair(src: str, m_file: str, l_file: Option<str>) -> bool needs { std.sys.Fs, bondnative.BondSys } {
+    let st: std.sys.Stat = try { std.sys.Fs.stat(src)? } catch {
+        std.sys.IoError { .. } => return copy_head(m_file.clone()).is_some(),
+    }
+    let medium_ok: bool = copy_stamp_ok(m_file.clone(), st)
+    let sharp_stale: bool = match l_file {
+        .Some(path) => copy_exists(path.clone()) && !copy_stamp_ok(path.clone(), st),
+        .None => false,
+    }
+    if medium_ok && !sharp_stale {
+        return true
+    }
+    let sharp: Option<str> = match l_file {
+        .Some(path) => .Some(path.clone()),
+        .None => .None,
+    }
+    bondnative.build_copies(src, m_file.clone(), sharp)
+    copy_head(m_file).is_some()
+}
+
+// ---- the public store ---------------------------------------------------------
+
+pub fn Store.new(cache: str, sharp_root: Option<str>) -> Store {
+    let sharp: Option<str> = match sharp_root {
+        .Some(root) => .Some(root.clone()),
+        .None => .None,
+    }
+    Store { m_root: std.path.join(cache, "m"), sharp_root: sharp }
+}
+
+/// The medium copy of `key`: `<cache>/m/<ab>/<key>.bm`.
+pub fn Store.m_file(s: Store, key: str) -> str {
+    bondcore.copy_path(s.m_root, key, "bm")
+}
+
+/// The sharp copy of `key`: `<sharp>/<ab>/<key>.bl`, or `.None` with no sharp root.
+pub fn Store.l_file(s: Store, key: str) -> Option<str> {
+    match s.sharp_root {
+        .Some(root) => .Some(bondcore.copy_path(root, key, "bl")),
+        .None => .None,
+    }
+}
+
+/// Reads the level `c` shows for `key`, in one header read and one level read. Never blocks
+/// on a build; a missing, unreadable or refused copy answers empty data.
+pub fn Store.read(s: Store, key: str, c: bondcore.Class) -> PoolReady needs { std.sys.Fs } {
+    match copy_file(s, key.clone(), c) {
+        .Some(path) => read_copy(key, path, c, class_edge(c)),
+        .None => empty_ready(key, c),
+    }
+}
+
+/// Builds both copies of `src` now, skipping the work when they are current. Returns whether
+/// a readable `.bm` exists afterwards.
+pub fn Store.build(s: Store, src: str) -> bool needs { std.sys.Fs, bondnative.BondSys } {
+    let key: str = bondcore.copy_key(src.clone())
+    let m_file: str = Store.m_file(store_clone(s), key.clone())
+    let l_file: Option<str> = Store.l_file(s, key)
+    build_pair(src, m_file, l_file)
+}
+
+// ---- the loader ---------------------------------------------------------------
+
+pub fn Loader.new(store: Store) -> Loader {
+    Loader {
+        state: std.sync.Shared.new_mutex<LoaderState>(LoaderState {
+            store: store_clone(store),
+            reads: Vec.new(),
+            builds: Vec.new(),
+            done: Vec.new(),
+            workers: Vec.new(),
+            closed: false,
+            bl_running: 0u64,
+            last_want_ms: 0u64,
+        }),
+    }
+}
+
+/// Another handle for one worker. Each handle is released by `Loader.close` or by `work` ending.
+pub fn Loader.share(l: Loader) -> Loader {
+    Loader { state: std.sync.Shared.share<std.sync.Mutex<LoaderState>>(l.state) }
+}
+
+/// Queues one copy read. This never touches the disk; the workers read it. The time is kept
+/// because a background build waits until the screen has been quiet for half a second.
+pub fn Loader.want(mut l: Loader, job: PoolJob) needs { std.sys.Clock } {
+    let key: str = job.key.clone()
+    let c: bondcore.Class = job.class
+    std.sync.Shared.with_mutex<LoaderState, ()>(l.state, |mut st| {
+        st.last_want_ms = std.sys.Clock.now() / 1000000u64
+        let store: Store = store_clone(st.store)
+        let path: Option<str> = copy_file(store, key.clone(), c)
+        match path {
+            .Some(file) => {
+                for i in 0..st.reads.len() {
+                    if st.reads[i].key == key && st.reads[i].class == c { return }
+                }
+                st.reads.push(ReadJob { key: key.clone(), class: c, path: file })
+            },
+            .None => {},
+        }
+    })
+    loader_wake(l)
+}
+
+/// Queues a background build of `src`'s copies, but only once half a second has passed since
+/// the last `want`, as the Design asks. The work runs on a worker, never here.
+pub fn Loader.build(mut l: Loader, src: str, now_ms: u64) {
+    let queued: bool = std.sync.Shared.with_mutex<LoaderState, bool>(l.state, |mut st| -> bool {
+        if now_ms < st.last_want_ms || now_ms - st.last_want_ms < LOADER_QUIET_MS { return false }
+        for i in 0..st.builds.len() {
+            if st.builds[i].src == src { return false }
+        }
+        let key: str = bondcore.copy_key(src.clone())
+        let m_file: str = bondcore.copy_path(st.store.m_root.clone(), key.clone(), "bm")
+        let l_file: Option<str> = match st.store.sharp_root {
+            .Some(root) => .Some(bondcore.copy_path(root.clone(), key.clone(), "bl")),
+            .None => .None,
+        }
+        st.builds.push(BuildJob { src: src.clone(), m_file, l_file: l_file })
+        true
+    })
+    if queued { loader_wake(l) }
+}
+
+/// Takes every copy read that has finished, in completion order.
+pub fn Loader.pump(mut l: Loader) -> Vec<PoolReady> {
+    std.sync.Shared.with_mutex<LoaderState, Vec<PoolReady>>(l.state, |mut st| -> Vec<PoolReady> {
+        std.mem.take(mut st.done)
+    })
+}
+
+/// Stops every worker and releases this handle. A parked worker returns at once and a busy one
+/// when its current read or build ends. The scope that forked them joins them; a `Loader`
+/// cannot join a task from 0.0.22 without owning the scope that forked it.
+pub fn Loader.close(move l: Loader) {
+    let workers: Vec<LoaderWorker> = std.sync.Shared.with_mutex<LoaderState, Vec<LoaderWorker>>(l.state, |mut st| -> Vec<LoaderWorker> {
+        st.closed = true
+        st.reads = Vec.new()
+        st.builds = Vec.new()
+        let all: Vec<LoaderWorker> = std.mem.take(mut st.workers)
+        for i in 0..all.len() {
+            let _ = std.sync.Sink.try_send<u8>(all[i].sink, LOADER_WAKE)
+        }
+        all
+    })
+    for w in move workers {
+        let LoaderWorker { sink } = move w
+        std.sync.Sink.close<u8>(sink)
+        std.sync.Sink.release<u8>(move sink)
+    }
+    loader_release(move l)
+}
+
+/// One worker's whole life. It runs jobs until `Loader.close`, then releases its handle.
+pub fn Loader.work(move l: Loader) needs { std.sys.Fs, std.tasks.Tasks, bondnative.BondSys } {
+    let ch: std.sync.Channel<u8> = std.sync.Channel.new<u8>(1u64)
+    let rx: std.sync.Receiver<u8> = std.sync.Channel.with_receiver<u8, std.sync.Receiver<u8>>(ch, |r| std.sync.Receiver.share<u8>(r))
+    let sink: std.sync.Sink<u8> = std.sync.Channel.sink<u8>(ch)
+    defer std.sync.Receiver.release<u8>(move rx)
+    defer std.sync.Channel.release<u8>(ch)
+    if !loader_register(l, move sink) {
+        loader_release(move l)
+        return
+    }
+    loop {
+        if loader_step(l) { continue }
+        if loader_is_closed(l) { break }
+        match try std.sync.Receiver.recv<u8>(rx) {
+            .Ok(_) => {},
+            .Err(_) => break,
+        }
+    }
+    loader_release(move l)
+}
+
+/// Registers this worker's wake channel, or releases it when the loader already stopped.
+priv fn loader_register(l: Loader, move sink: std.sync.Sink<u8>) -> bool {
+    std.sync.Shared.with_mutex<LoaderState, bool>(l.state, |mut st| -> bool {
+        if st.closed {
+            std.sync.Sink.release<u8>(move sink)
+            return false
+        }
+        st.workers.push(LoaderWorker { sink: move sink })
+        true
+    })
+}
+
+/// Releases one handle; the last one drops every worker channel still registered.
+priv fn loader_release(move l: Loader) {
+    std.sync.Shared.release_mutex_with<LoaderState>(move l.state, |move st| {
+        let LoaderState { workers, .. } = move st
+        std.Vec.drain_with<LoaderWorker>(move workers, |move w| {
+            let LoaderWorker { sink } = move w
+            std.sync.Sink.release<u8>(move sink)
+        })
+    })
+}
+
+/// Wakes every parked worker. A busy one simply finds the extra wake later.
+priv fn loader_wake(l: Loader) {
+    std.sync.Shared.with_mutex<LoaderState, ()>(l.state, |mut st| {
+        for i in 0..st.workers.len() {
+            let _ = std.sync.Sink.try_send<u8>(st.workers[i].sink, LOADER_WAKE)
+        }
+    })
+}
+
+priv fn loader_is_closed(l: Loader) -> bool {
+    std.sync.Shared.with_mutex<LoaderState, bool>(l.state, |st| st.closed)
+}
+
+/// The next job: a medium read first, then a sharp read if one of the two slots is free, then
+/// a background build if a slot is still free. A sharp read or build holds its slot until it ends.
+priv fn loader_take(l: Loader) -> Option<LoaderWork> {
+    std.sync.Shared.with_mutex<LoaderState, Option<LoaderWork>>(l.state, |mut st| -> Option<LoaderWork> {
+        for pass in 0..2u64 {
+            for i in 0..st.reads.len() {
+                let c: bondcore.Class = st.reads[i].class
+                let sharp: bool = c == bondcore.Class.K1 || c == bondcore.Class.K2
+                if sharp != (pass == 1u64) { continue }
+                if sharp && st.bl_running >= LOADER_BL_SLOTS { continue }
+                let job: ReadJob = try {
+                    std.Vec.remove<ReadJob>(mut st.reads, i)?
+                } catch {
+                    std.NotFound { .. } => continue,
+                }
+                if sharp { st.bl_running = st.bl_running + 1u64 }
+                return .Some(LoaderWork.Read { job })
+            }
+        }
+        if st.builds.len() > 0u64 && st.bl_running < LOADER_BL_SLOTS {
+            let job: BuildJob = try {
+                std.Vec.remove<BuildJob>(mut st.builds, 0u64)?
+            } catch {
+                std.NotFound { .. } => return .None,
+            }
+            st.bl_running = st.bl_running + 1u64
+            return .Some(LoaderWork.Build { job })
+        }
+        .None
+    })
+}
+
+/// Runs one job to the end. The lock is never held while a file is read or built.
+priv fn loader_step(l: Loader) -> bool needs { std.sys.Fs, bondnative.BondSys } {
+    match loader_take(l) {
+        .Some(work) => {
+            loader_run(l, move work)
+            true
+        },
+        .None => false,
+    }
+}
+
+priv fn loader_run(l: Loader, move work: LoaderWork) needs { std.sys.Fs, bondnative.BondSys } {
+    match work {
+        LoaderWork.Read { job } => {
+            let ready: PoolReady = read_copy(job.key.clone(), job.path, job.class, class_edge(job.class))
+            let sharp: bool = job.class == bondcore.Class.K1 || job.class == bondcore.Class.K2
+            std.sync.Shared.with_mutex<LoaderState, ()>(l.state, |mut st| {
+                st.done.push(move ready)
+                if sharp && st.bl_running > 0u64 { st.bl_running = st.bl_running - 1u64 }
+            })
+            if sharp { loader_wake(l) }
+        },
+        LoaderWork.Build { job } => {
+            let _ = build_pair(job.src, job.m_file, job.l_file)
+            std.sync.Shared.with_mutex<LoaderState, ()>(l.state, |mut st| {
+                if st.bl_running > 0u64 { st.bl_running = st.bl_running - 1u64 }
+            })
+            loader_wake(l)
+        },
+    }
+}
