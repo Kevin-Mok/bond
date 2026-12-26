@@ -660,7 +660,7 @@ fn frame_work(mut s: bondcore.State, mut pool: Pool, store: Store, mut copies: C
             continue
         }
         let entry: bondcore.Entry = s.entries[need.index]
-        if !(entry.kind is bondcore.Kind.Image) {
+        if !(entry.kind is bondcore.Kind.Image | bondcore.Kind.Video) {
             continue
         }
         let state: u8 = copies_state(mut copies, store, keys[need.index].clone(), need.class, mut budget)
@@ -669,9 +669,10 @@ fn frame_work(mut s: bondcore.State, mut pool: Pool, store: Store, mut copies: C
             continue
         }
         // On screen and not built yet: the loader builds both copies from one decode, and a photo
-        // never built before shows a tile once its medium copy is done.
+        // never built before shows a tile once its medium copy is done. A video's decode is the
+        // frame at its midpoint, taken on the worker, so its tile shows that frame the same way.
         if state == 2u8 && need.index >= s.visible.0 && need.index < s.visible.1 {
-            work.build(entry.path.clone(), now_ms)
+            work.build(entry.path.clone(), entry.kind, now_ms)
             built = true
         }
     }

@@ -17,6 +17,12 @@ priv const LOADER_HEADER_BYTES: u64 = 64u64
 priv const LOADER_BL_SLOTS: u64 = 2u64
 /// Background building waits this long after the last request from the screen.
 priv const LOADER_QUIET_MS: u64 = 500u64
+/// How long one midpoint-frame `ffmpeg` run may take before it is killed, as Fondly's
+/// thumbnails tools get `TOOL_LIMIT`.
+priv const LOADER_FRAME_NS: u64 = 20_000_000_000u64
+/// The frame's long edge. The `.bm` chain halves it anyway; this only keeps a 4K frame from
+/// decoding at full size. The commas live inside quotes so `ffmpeg` reads one `scale`.
+priv const LOADER_FRAME_SCALE: str = "scale='min(2560,iw)':-2"
 /// The byte a worker's wake channel carries. Its value never matters.
 priv const LOADER_WAKE: u8 = 1u8
 
@@ -35,8 +41,9 @@ pub struct Loader {
 /// One copy to read, with the file its class uses already named.
 priv struct ReadJob { key: str, class: bondcore.Class, path: str }
 
-/// One source to build both copies of. The paths are fixed when it is queued.
-priv struct BuildJob { src: str, m_file: str, l_file: Option<str> }
+/// One source to build both copies of. The kind is fixed when it is queued, so a video's
+/// build knows to take a frame first; the paths are worked out from the source on the worker.
+priv struct BuildJob { src: str, kind: bondcore.Kind }
 
 /// A worker's wake channel, kept so any caller can wake it.
 priv struct LoaderWorker { sink: std.sync.Sink<u8> }
@@ -346,6 +353,177 @@ priv fn build_pair(src: str, m_file: str, l_file: Option<str>) -> bool needs { s
     copy_head(m_file).is_some()
 }
 
+// ---- building a video's copies -----------------------------------------------
+
+/// The midpoint seek text `ffmpeg` takes: whole seconds halved and printed to three decimals,
+/// so a 2 s clip seeks to `1.000`. A video whose length cannot be read seeks to the first frame.
+priv fn half_text(len: Option<u32>) -> str {
+    match len {
+        .Some(seconds) => {
+            let whole: u32 = seconds / 2u32
+            if seconds % 2u32 == 1u32 { "${whole}.500" } else { "${whole}.000" }
+        },
+        .None => "0.000",
+    }
+}
+
+/// True when `path` exists and holds bytes. An empty frame is no frame.
+priv fn frame_filled(path: str) -> bool needs { std.sys.Fs } {
+    let st: std.sys.Stat = try { std.sys.Fs.stat(path)? } catch {
+        std.sys.IoError { .. } => return false,
+    }
+    st.len > 0u64
+}
+
+/// One `ffmpeg` run: `mode` 0 is the nokey fast seek, 1 the accurate seek before the input and
+/// 2 no seek at all (the first frame). Returns whether it wrote a non-empty frame file.
+priv fn frame_run(src: str, half: str, frame: str, mode: u8) -> bool needs { std.sys.Process, std.sys.Fs } {
+    let cmd: std.sys.Command = std.sys.command("ffmpeg")
+    std.sys.arg(mut cmd, "-y")
+    std.sys.arg(mut cmd, "-v")
+    std.sys.arg(mut cmd, "error")
+    std.sys.arg(mut cmd, "-threads")
+    std.sys.arg(mut cmd, "1")
+    if mode == 0u8 {
+        std.sys.arg(mut cmd, "-skip_frame")
+        std.sys.arg(mut cmd, "nokey")
+        std.sys.arg(mut cmd, "-noaccurate_seek")
+    }
+    if mode < 2u8 {
+        std.sys.arg(mut cmd, "-ss")
+        std.sys.arg(mut cmd, half)
+    }
+    std.sys.arg(mut cmd, "-i")
+    std.sys.arg(mut cmd, src)
+    std.sys.arg(mut cmd, "-an")
+    std.sys.arg(mut cmd, "-sn")
+    std.sys.arg(mut cmd, "-frames:v")
+    std.sys.arg(mut cmd, "1")
+    std.sys.arg(mut cmd, "-vf")
+    std.sys.arg(mut cmd, LOADER_FRAME_SCALE)
+    std.sys.arg(mut cmd, "-f")
+    std.sys.arg(mut cmd, "image2")
+    std.sys.arg(mut cmd, "-c:v")
+    std.sys.arg(mut cmd, "mjpeg")
+    std.sys.arg(mut cmd, "-q:v")
+    std.sys.arg(mut cmd, "3")
+    std.sys.arg(mut cmd, frame)
+    std.sys.timeout(mut cmd, LOADER_FRAME_NS)
+    let _: std.sys.Output = try { std.sys.Process.run(cmd)? } catch {
+        std.sys.IoError { .. } => return false,
+        std.sys.Nonzero { .. } => return false,
+    }
+    frame_filled(frame)
+}
+
+/// Fondly's three seeks in order, each overwriting the last attempt: the nokey fast seek, then
+/// the accurate seek, then the first frame. Stops at the first one that writes a frame.
+priv fn write_frame(src: str, half: str, frame: str) -> bool needs { std.sys.Process, std.sys.Fs } {
+    if frame_run(src.clone(), half.clone(), frame.clone(), 0u8) { return true }
+    if frame_run(src.clone(), half.clone(), frame.clone(), 1u8) { return true }
+    frame_run(src, half, frame, 2u8)
+}
+
+/// Removes `path` when it exists. A missing file or a failed remove is not an error here.
+priv fn remove_quiet(path: str) needs { std.sys.Fs } {
+    std.sys.Fs.remove(path) ?? ()
+}
+
+/// Rewrites `path`'s 64 header bytes at offset 0 so it carries `st`'s date and size and keeps
+/// its level sizes: what makes a video's copy carry the video's stamp, not its frame's.
+priv fn restamp(path: str, st: std.sys.Stat) -> bool needs { std.sys.Fs } {
+    let head: bondcore.CopyHeader = match copy_head(path.clone()) {
+        .Some(h) => h,
+        .None => return false,
+    }
+    let bytes: Vec<u8> = bondcore.write_header(bondcore.CopyHeader {
+        date: st.modified.ns,
+        size: st.len,
+        width: head.width,
+        height: head.height,
+        first_edge: head.first_edge,
+        last_edge: head.last_edge,
+        provisional: head.provisional,
+    })
+    let fd: std.os.Fd = try { std.sys.Fs.open(path, std.sys.OpenHow.WriteOnlyNoFollow)? } catch {
+        std.sys.IoError { .. } => return false,
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+    let wrote: u64 = try { std.sys.Fs.write_at(fd, 0u64, bytes.view_of())? } catch {
+        std.sys.IoError { .. } => return false,
+    }
+    wrote == LOADER_HEADER_BYTES
+}
+
+/// Builds a video's copies from the frame at `duration / 2`, taken by `ffmpeg` beside the medium
+/// copy and halved and BC7-encoded through `bondnative.build_copies`. The frame is deleted
+/// whatever happens, and every copy carries the video's own stamp so the next build skips
+/// `ffmpeg`. Answers false when no frame comes or the copy cannot be stamped, leaving no copy
+/// that claims a source it was not built from.
+priv fn build_video(src: str, m_file: str, l_file: Option<str>) -> bool needs { std.sys.Fs, bondnative.BondSys, std.sys.Process } {
+    let st: std.sys.Stat = try { std.sys.Fs.stat(src.clone())? } catch {
+        std.sys.IoError { .. } => return false,
+    }
+    let medium_ok: bool = copy_stamp_ok(m_file.clone(), st)
+    let sharp_stale: bool = match l_file {
+        .Some(path) => copy_exists(path.clone()) && !copy_stamp_ok(path.clone(), st),
+        .None => false,
+    }
+    if medium_ok && !sharp_stale {
+        return true
+    }
+    let frame: str = "${m_file}.frame.jpg"
+    // `ffmpeg` writes the frame beside the copy, so the copy folder must exist first.
+    let parent: str = std.path.parent(m_file.clone()) ?? ""
+    if parent.len > 0 {
+        std.sys.Fs.make_dir_all(parent) ?? ()
+    }
+    let length: Option<u32> = bondcore.probe_length(src.clone())
+    let made: bool = write_frame(src, half_text(length), frame.clone())
+    if !made {
+        remove_quiet(frame.clone())
+        return false
+    }
+    defer remove_quiet(frame.clone())
+    let frame_st: std.sys.Stat = try { std.sys.Fs.stat(frame.clone())? } catch {
+        std.sys.IoError { .. } => return false,
+    }
+    let sharp: Option<str> = match l_file {
+        .Some(path) => .Some(path.clone()),
+        .None => .None,
+    }
+    bondnative.build_copies(frame.clone(), m_file.clone(), sharp)
+    // `build_copies` stamps what it writes with the frame's own size and date: only a copy that
+    // carries them came from this frame, so an untouched stale copy is never given a new stamp.
+    let from_frame: bool = match copy_head(m_file.clone()) {
+        .Some(h) => h.date == frame_st.modified.ns && h.size == frame_st.len,
+        .None => false,
+    }
+    if !from_frame {
+        return false
+    }
+    if !restamp(m_file.clone(), st) {
+        remove_quiet(m_file.clone())
+        return false
+    }
+    // The `.bl` this build wrote from the frame needs the video's stamp for the same reason;
+    // an older sharp copy it did not write keeps its own truthful stamp, so it never claims a
+    // source it was not built from.
+    match l_file {
+        .Some(path) => {
+            let sharp_from_frame: bool = match copy_head(path.clone()) {
+                .Some(h) => h.date == frame_st.modified.ns && h.size == frame_st.len,
+                .None => false,
+            }
+            if sharp_from_frame {
+                let _ = restamp(path, st)
+            }
+        },
+        .None => {},
+    }
+    true
+}
+
 // ---- the public store ---------------------------------------------------------
 
 pub fn Store.new(cache: str, sharp_root: Option<str>) -> Store {
@@ -389,13 +567,19 @@ pub fn Store.page(s: Store, key: str, c: bondcore.Class) -> PoolReady needs { st
     }
 }
 
-/// Builds both copies of `src` now, skipping the work when they are current. Returns whether
-/// a readable `.bm` exists afterwards.
-pub fn Store.build(s: Store, src: str) -> bool needs { std.sys.Fs, bondnative.BondSys } {
+/// Builds both copies of `src` now, skipping the work when they are current. A video builds
+/// from the frame at its midpoint instead of decoding it as a photo, through the same
+/// `bondnative.build_copies` path. Answers whether a readable `.bm` exists afterwards.
+pub fn Store.build(s: Store, src: str, kind: bondcore.Kind) -> bool needs { std.sys.Fs, bondnative.BondSys, std.sys.Process } {
     let key: str = bondcore.copy_key(src.clone())
     let m_file: str = Store.m_file(store_clone(s), key.clone())
     let l_file: Option<str> = Store.l_file(s, key)
-    build_pair(src, m_file, l_file)
+    match kind {
+        .Image => build_pair(src, m_file, l_file),
+        .Video => build_video(src, m_file, l_file),
+        .Folder => false,
+        .Other => false,
+    }
 }
 
 // ---- the loader ---------------------------------------------------------------
@@ -447,20 +631,15 @@ pub fn Loader.want(mut l: Loader, job: PoolJob) needs { std.sys.Clock } {
 }
 
 /// Queues a background build of `src`'s copies, but only once half a second has passed since
-/// the last `want`, as the Design asks. The work runs on a worker, never here.
-pub fn Loader.build(mut l: Loader, src: str, now_ms: u64) {
+/// the last `want`, as the Design asks. The work runs on a worker, never here, and `kind` rides
+/// along so a video's frame is taken there too.
+pub fn Loader.build(mut l: Loader, src: str, kind: bondcore.Kind, now_ms: u64) {
     let queued: bool = std.sync.Shared.with_mutex<LoaderState, bool>(l.state, |mut st| -> bool {
         if now_ms < st.last_want_ms || now_ms - st.last_want_ms < LOADER_QUIET_MS { return false }
         for i in 0..st.builds.len() {
             if st.builds[i].src == src { return false }
         }
-        let key: str = bondcore.copy_key(src.clone())
-        let m_file: str = bondcore.copy_path(st.store.m_root.clone(), key.clone(), "bm")
-        let l_file: Option<str> = match st.store.sharp_root {
-            .Some(root) => .Some(bondcore.copy_path(root.clone(), key.clone(), "bl")),
-            .None => .None,
-        }
-        st.builds.push(BuildJob { src: src.clone(), m_file, l_file: l_file })
+        st.builds.push(BuildJob { src: src.clone(), kind })
         true
     })
     if queued { loader_wake(l) }
@@ -496,7 +675,7 @@ pub fn Loader.close(move l: Loader) {
 }
 
 /// One worker's whole life. It runs jobs until `Loader.close`, then releases its handle.
-pub fn Loader.work(move l: Loader) needs { std.sys.Fs, std.tasks.Tasks, bondnative.BondSys } {
+pub fn Loader.work(move l: Loader) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks, bondnative.BondSys } {
     let ch: std.sync.Channel<u8> = std.sync.Channel.new<u8>(1u64)
     let rx: std.sync.Receiver<u8> = std.sync.Channel.with_receiver<u8, std.sync.Receiver<u8>>(ch, |r| std.sync.Receiver.share<u8>(r))
     let sink: std.sync.Sink<u8> = std.sync.Channel.sink<u8>(ch)
@@ -586,7 +765,7 @@ priv fn loader_take(l: Loader) -> Option<LoaderWork> {
 }
 
 /// Runs one job to the end. The lock is never held while a file is read or built.
-priv fn loader_step(l: Loader) -> bool needs { std.sys.Fs, bondnative.BondSys } {
+priv fn loader_step(l: Loader) -> bool needs { std.sys.Fs, std.sys.Process, bondnative.BondSys } {
     match loader_take(l) {
         .Some(work) => {
             loader_run(l, move work)
@@ -596,7 +775,7 @@ priv fn loader_step(l: Loader) -> bool needs { std.sys.Fs, bondnative.BondSys } 
     }
 }
 
-priv fn loader_run(l: Loader, move work: LoaderWork) needs { std.sys.Fs, bondnative.BondSys } {
+priv fn loader_run(l: Loader, move work: LoaderWork) needs { std.sys.Fs, std.sys.Process, bondnative.BondSys } {
     match work {
         LoaderWork.Read { job } => {
             let ready: PoolReady = read_page(job.key.clone(), job.path, job.class)
@@ -608,7 +787,8 @@ priv fn loader_run(l: Loader, move work: LoaderWork) needs { std.sys.Fs, bondnat
             if sharp { loader_wake(l) }
         },
         LoaderWork.Build { job } => {
-            let _ = build_pair(job.src, job.m_file, job.l_file)
+            let store: Store = std.sync.Shared.with_mutex<LoaderState, Store>(l.state, |st| store_clone(st.store))
+            let _ = Store.build(store, job.src, job.kind)
             std.sync.Shared.with_mutex<LoaderState, ()>(l.state, |mut st| {
                 if st.bl_running > 0u64 { st.bl_running = st.bl_running - 1u64 }
             })

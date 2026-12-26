@@ -102,7 +102,7 @@ test "read_gives_the_level_for_the_class" {
         assert src.len > 0u64
         let key: str = bondcore.copy_key(src)
         let store: Store = Store.new(root.clone(), .None)
-        assert store.build(src)
+        assert store.build(src, bondcore.Kind.Image)
         let small: PoolReady = Store.new(root.clone(), .None).read(key.clone(), .S)
         assert !loader_empty(small)
         assert small.key == key
@@ -178,7 +178,7 @@ test "build_writes_the_medium_copy_and_no_sharp_copy_without_a_root" {
         let src: str = loader_make_jpeg(root, 320u32, 240u32, "photo.jpg") ?? ""
         assert src.len > 0u64
         let key: str = bondcore.copy_key(src)
-        assert Store.new(root.clone(), .None).build(src)
+        assert Store.new(root.clone(), .None).build(src, bondcore.Kind.Image)
         let m_file: str = Store.new(root.clone(), .None).m_file(key.clone())
         assert loader_exists(m_file)
         let h: bondcore.CopyHeader = loader_header(m_file) ?? bondcore.CopyHeader {
@@ -209,7 +209,7 @@ test "build_writes_both_copies_with_a_sharp_root" {
         assert src.len > 0u64
         let sharp: str = std.path.join(root, "sharp")
         let key: str = bondcore.copy_key(src)
-        assert Store.new(root.clone(), .Some(sharp.clone())).build(src)
+        assert Store.new(root.clone(), .Some(sharp.clone())).build(src, bondcore.Kind.Image)
         let st: std.sys.Stat = std.sys.Fs.stat(src)?
         let m_file: str = Store.new(root.clone(), .Some(sharp.clone())).m_file(key.clone())
         let l_file: Option<str> = Store.new(root.clone(), .Some(sharp.clone())).l_file(key)
@@ -247,7 +247,7 @@ test "a_stale_copy_is_rebuilt" {
         let src: str = loader_make_jpeg(root, 320u32, 240u32, "photo.jpg") ?? ""
         assert src.len > 0u64
         let key: str = bondcore.copy_key(src)
-        assert Store.new(root.clone(), .None).build(src.clone())
+        assert Store.new(root.clone(), .None).build(src.clone(), bondcore.Kind.Image)
         let m_file: str = Store.new(root.clone(), .None).m_file(key.clone())
         let first: bondcore.CopyHeader = loader_header(m_file.clone()) ?? bondcore.CopyHeader {
             date: 0i64, size: 0u64, width: 0u32, height: 0u32,
@@ -255,7 +255,7 @@ test "a_stale_copy_is_rebuilt" {
         }
         let changed: Option<str> = loader_make_jpeg(root, 200u32, 150u32, "photo.jpg")
         assert changed.is_some()
-        assert Store.new(root.clone(), .None).build(src)
+        assert Store.new(root.clone(), .None).build(src, bondcore.Kind.Image)
         let st: std.sys.Stat = std.sys.Fs.stat(src)?
         let second: bondcore.CopyHeader = loader_header(m_file) ?? bondcore.CopyHeader {
             date: 0i64, size: 0u64, width: 0u32, height: 0u32,
@@ -299,7 +299,7 @@ test "want_then_pump_delivers_the_read" {
         let src: str = loader_make_jpeg(root, 320u32, 240u32, "photo.jpg") ?? ""
         assert src.len > 0u64
         let key: str = bondcore.copy_key(src)
-        assert Store.new(root.clone(), .None).build(src)
+        assert Store.new(root.clone(), .None).build(src, bondcore.Kind.Image)
         let main: Loader = Loader.new(Store.new(root.clone(), .None))
         let got: Vec<PoolReady> = Vec.new()
         scope {
@@ -349,7 +349,7 @@ test "page_chain_is_the_size_the_page_takes" {
         let src: str = loader_make_jpeg(root, 320u32, 240u32, "photo.jpg") ?? ""
         assert src.len > 0u64
         let key: str = bondcore.copy_key(src)
-        assert Store.new(root.clone(), .None).build(src)
+        assert Store.new(root.clone(), .None).build(src, bondcore.Kind.Image)
         let page: PoolReady = Store.new(root.clone(), .None).page(key.clone(), bondcore.Class.M)
         assert !loader_empty(page)
         assert page.key == key
@@ -373,7 +373,7 @@ test "page_bounds_fit_the_page_edge" {
         let sharp: str = std.path.join(root.clone(), "sharp")
         let key: str = bondcore.copy_key(src)
         let store: Store = Store.new(root.clone(), Option<str>.Some { value: sharp })
-        assert store.build(src)
+        assert store.build(src, bondcore.Kind.Image)
         let page: PoolReady = store.page(key.clone(), bondcore.Class.K1)
         assert !loader_empty(page)
         assert page.key == key
@@ -395,7 +395,7 @@ test "page_chain_starts_at_four_pixels" {
         let src: str = loader_make_jpeg(root, 320u32, 240u32, "photo.jpg") ?? ""
         assert src.len > 0u64
         let key: str = bondcore.copy_key(src)
-        assert Store.new(root.clone(), .None).build(src.clone())
+        assert Store.new(root.clone(), .None).build(src.clone(), bondcore.Kind.Image)
         let m_file: str = Store.new(root.clone(), .None).m_file(key.clone())
         let raw: Vec<u8> = std.sys.Fs.read(m_file)?
         let header: bondcore.CopyHeader = bondcore.read_header(raw.view_of()) ?? bondcore.CopyHeader {
@@ -437,5 +437,225 @@ test "page_chain_of_a_missing_copy_is_empty" {
         let sharp: str = std.path.join(root, "sharp")
         let k2: PoolReady = Store.new(root.clone(), Option<str>.Some { value: sharp }).page(key, bondcore.Class.K2)
         assert loader_empty(k2)
+    }
+}
+
+// ---- video copies -------------------------------------------------------------
+
+// A 2 s, 320x180 clip of red then green. The midpoint is red for 0.8 s and green from 0.8 s, so
+// `duration / 2` (1.000 s) sits solidly inside the second colour; `single` gives the whole clip
+// one keyframe, so the nokey fast seek finds nothing and the accurate seek must answer.
+priv fn loader_make_video(dir: str, name: str, w: u32, h: u32, single: bool) -> Option<str> needs { std.sys.Process } {
+    let path: str = std.path.join(dir, name)
+    let cmd: std.sys.Command = std.sys.command("ffmpeg")
+    std.sys.arg(mut cmd, "-y")
+    std.sys.arg(mut cmd, "-v")
+    std.sys.arg(mut cmd, "error")
+    std.sys.arg(mut cmd, "-f")
+    std.sys.arg(mut cmd, "lavfi")
+    std.sys.arg(mut cmd, "-i")
+    std.sys.arg(mut cmd, "color=c=red:s=${w}x${h}:d=0.800:r=25")
+    std.sys.arg(mut cmd, "-f")
+    std.sys.arg(mut cmd, "lavfi")
+    std.sys.arg(mut cmd, "-i")
+    std.sys.arg(mut cmd, "color=c=green:s=${w}x${h}:d=1.200:r=25")
+    std.sys.arg(mut cmd, "-filter_complex")
+    std.sys.arg(mut cmd, "[0:v][1:v]concat=n=2:v=1:a=0,format=yuv420p")
+    if single {
+        std.sys.arg(mut cmd, "-g")
+        std.sys.arg(mut cmd, "100000")
+        std.sys.arg(mut cmd, "-keyint_min")
+        std.sys.arg(mut cmd, "100000")
+    } else {
+        std.sys.arg(mut cmd, "-g")
+        std.sys.arg(mut cmd, "1")
+    }
+    std.sys.arg(mut cmd, "-movflags")
+    std.sys.arg(mut cmd, "+faststart")
+    std.sys.arg(mut cmd, "-t")
+    std.sys.arg(mut cmd, "2.000")
+    std.sys.arg(mut cmd, path)
+    let _made: std.sys.Output = try { std.sys.Process.run(cmd)? } catch {
+        std.sys.IoError { .. } => return .None,
+        std.sys.Nonzero { .. } => return .None,
+    }
+    .Some(path)
+}
+
+/// A copy header the test's assertions can read, or a zero one every check refuses.
+priv fn loader_head_or_blank(path: str) -> bondcore.CopyHeader needs { std.sys.Fs } {
+    loader_header(path) ?? bondcore.CopyHeader {
+        date: 0i64, size: 0u64, width: 0u32, height: 0u32,
+        first_edge: 0u32, last_edge: 0u32, provisional: false,
+    }
+}
+
+// A video's `.bm` holds the frame at its midpoint and carries the clip's own stamp, not the
+// frame's: that is what lets the next build skip `ffmpeg`.
+test "a_video_builds_a_copy_from_its_midpoint" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemStdio, bondnative.BondSys } {
+        if !loader_have_ffmpeg() {
+            std.sys.Stdio.eprintln("skip a_video_builds_a_copy_from_its_midpoint: no ffmpeg")
+            return
+        }
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("video-mid")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let clip: str = loader_make_video(root.clone(), "half.mp4", 320u32, 180u32, false) ?? ""
+        assert clip.len > 0u64
+        let store: Store = Store.new(root.clone(), .None)
+        assert store.build(clip.clone(), bondcore.Kind.Video)
+        let key: str = bondcore.copy_key(clip.clone())
+        let m_file: str = store.m_file(key.clone())
+        assert loader_exists(m_file.clone())
+        let h: bondcore.CopyHeader = loader_head_or_blank(m_file)
+        assert h.width == 320u32
+        assert h.height == 180u32
+        assert h.last_edge == 320u32
+        let st: std.sys.Stat = std.sys.Fs.stat(clip)?
+        assert h.date == st.modified.ns
+        assert h.size == st.len
+    }
+}
+
+// With one keyframe for the whole clip the nokey fast seek finds no frame, so the accurate
+// seek has to answer with the same 320x180 midpoint.
+test "a_single_keyframe_video_still_builds" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemStdio, bondnative.BondSys } {
+        if !loader_have_ffmpeg() {
+            std.sys.Stdio.eprintln("skip a_single_keyframe_video_still_builds: no ffmpeg")
+            return
+        }
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("video-keyframe")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let clip: str = loader_make_video(root.clone(), "single.mp4", 320u32, 180u32, true) ?? ""
+        assert clip.len > 0u64
+        let store: Store = Store.new(root.clone(), .None)
+        assert store.build(clip.clone(), bondcore.Kind.Video)
+        let key: str = bondcore.copy_key(clip.clone())
+        let m_file: str = store.m_file(key.clone())
+        assert loader_exists(m_file.clone())
+        let h: bondcore.CopyHeader = loader_head_or_blank(m_file)
+        assert h.width == 320u32
+        assert h.height == 180u32
+        let st: std.sys.Stat = std.sys.Fs.stat(clip)?
+        assert h.date == st.modified.ns
+        assert h.size == st.len
+    }
+}
+
+// A file cut off inside its header is no video at all: the build answers false, writes no `.bm`,
+// and leaves no frame file behind.
+test "a_truncated_video_builds_nothing" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemStdio, bondnative.BondSys } {
+        if !loader_have_ffmpeg() {
+            std.sys.Stdio.eprintln("skip a_truncated_video_builds_nothing: no ffmpeg")
+            return
+        }
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("video-broken")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let clip: str = loader_make_video(root.clone(), "half.mp4", 320u32, 180u32, false) ?? ""
+        assert clip.len > 0u64
+        let raw: Vec<u8> = std.sys.Fs.read(clip)?
+        assert raw.len() > 100u64
+        let broken: str = std.path.join(root.clone(), "broken.mp4")
+        std.sys.Fs.write_atomic(broken.clone(), raw.slice(0u64, 100u64).view_of())?
+        let store: Store = Store.new(root.clone(), .None)
+        assert !store.build(broken.clone(), bondcore.Kind.Video)
+        let key: str = bondcore.copy_key(broken.clone())
+        let m_file: str = store.m_file(key.clone())
+        assert !loader_exists(m_file.clone())
+        assert !loader_exists("${m_file}.frame.jpg")
+    }
+}
+
+// The frame file is a scratch of the build, not a copy: nothing with `.frame.jpg` survives it.
+test "the_frame_file_does_not_linger" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemStdio, bondnative.BondSys } {
+        if !loader_have_ffmpeg() {
+            std.sys.Stdio.eprintln("skip the_frame_file_does_not_linger: no ffmpeg")
+            return
+        }
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("video-frame")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let clip: str = loader_make_video(root.clone(), "half.mp4", 320u32, 180u32, false) ?? ""
+        assert clip.len > 0u64
+        let store: Store = Store.new(root.clone(), .None)
+        assert store.build(clip.clone(), bondcore.Kind.Video)
+        let key: str = bondcore.copy_key(clip.clone())
+        let m_file: str = store.m_file(key.clone())
+        let parent: str = std.path.parent(m_file.clone()) ?? ""
+        let listed: Vec<std.sys.DirEntry> = std.sys.Fs.list(parent)?
+        assert listed.len() > 0u64
+        for item in listed {
+            assert !std.text.ends_with(item.name.clone(), ".frame.jpg")
+        }
+    }
+}
+
+// The copy carries the clip's own stamp, so a second build answers true at once and never runs
+// `ffmpeg` again: the `.bm`'s modification time does not move.
+test "a_fresh_video_copy_is_not_rebuilt" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemStdio, bondnative.BondSys } {
+        if !loader_have_ffmpeg() {
+            std.sys.Stdio.eprintln("skip a_fresh_video_copy_is_not_rebuilt: no ffmpeg")
+            return
+        }
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("video-fresh")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let clip: str = loader_make_video(root.clone(), "half.mp4", 320u32, 180u32, false) ?? ""
+        assert clip.len > 0u64
+        let store: Store = Store.new(root.clone(), .None)
+        assert store.build(clip.clone(), bondcore.Kind.Video)
+        let key: str = bondcore.copy_key(clip.clone())
+        let m_file: str = store.m_file(key.clone())
+        let first: std.sys.Stat = std.sys.Fs.stat(m_file.clone())?
+        assert store.build(clip, bondcore.Kind.Video)
+        let second: std.sys.Stat = std.sys.Fs.stat(m_file.clone())?
+        assert second.modified.ns == first.modified.ns
+        assert second.len == first.len
+    }
+}
+
+// With a sharp root a 1280x720 clip also gets its `.bl`, and both files carry the clip's own
+// stamp: the `.bm` from the restamp and the `.bl` the same way, never the frame's.
+test "a_video_sharp_copy_carries_the_video_stamp" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemStdio, bondnative.BondSys } {
+        if !loader_have_ffmpeg() {
+            std.sys.Stdio.eprintln("skip a_video_sharp_copy_carries_the_video_stamp: no ffmpeg")
+            return
+        }
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("video-sharp")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let clip: str = loader_make_video(root.clone(), "wide.mp4", 1280u32, 720u32, false) ?? ""
+        assert clip.len > 0u64
+        let sharp: str = std.path.join(root.clone(), "sharp")
+        let store: Store = Store.new(root.clone(), Option<str>.Some { value: sharp })
+        assert store.build(clip.clone(), bondcore.Kind.Video)
+        let key: str = bondcore.copy_key(clip.clone())
+        let st: std.sys.Stat = std.sys.Fs.stat(clip.clone())?
+        let m_file: str = store.m_file(key.clone())
+        assert loader_exists(m_file.clone())
+        let m: bondcore.CopyHeader = loader_head_or_blank(m_file)
+        assert m.width == 512u32
+        assert m.height == 288u32
+        assert m.date == st.modified.ns
+        assert m.size == st.len
+        match store.l_file(key) {
+            .Some(path) => {
+                assert loader_exists(path.clone())
+                let l: bondcore.CopyHeader = loader_head_or_blank(path)
+                assert l.width == 1280u32
+                assert l.height == 720u32
+                assert l.date == st.modified.ns
+                assert l.size == st.len
+            },
+            .None => assert false,
+        }
     }
 }
