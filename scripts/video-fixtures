@@ -1,0 +1,202 @@
+#!/usr/bin/env bash
+# Makes small videos whose halfway frame has a known colour, for testing video
+# thumbnails, and checks that ffmpeg can extract that frame again.
+#
+# Fondly's `thumbs::video_frame` seeks to `duration / 2` with three fallbacks
+# (a nokey fast seek, an accurate seek, then a plain first-frame read). These
+# fixtures pin that: each is two solid halves, so the frame at the midpoint
+# must be the second colour, with no dependence on a real photo or video.
+#
+# usage: video-fixtures [DIR] [options]
+#   DIR                  where to write the fixtures (default: build/video-fixtures)
+#   --check              only verify the fixtures already in DIR
+#   --json               print one JSON object instead of the table
+#   -h, --help           this text
+# exits: 0 ok, 2 bad usage or missing input, 3 ffmpeg or ImageMagick failed
+#
+# examples:
+#   scripts/video-fixtures                    make build/video-fixtures, then check them
+#   scripts/video-fixtures build/vids --check  check those again after a change
+#   scripts/video-fixtures --json | jq .      machine-readable summary
+set -uo pipefail
+
+prog=$(basename "$0")
+dir=build/video-fixtures
+mode="make"
+json=0
+
+usage() {
+  sed -n '7,22p' "$0" | sed 's/^# /  /; s/^#//'
+}
+die() { local code=$1; shift; printf '%s: %s\n' "$prog" "$*" >&2; exit "$code"; }
+need() {
+  command -v "$1" >/dev/null 2>&1 || die 2 "missing $1; install ffmpeg and ImageMagick (convert)"
+}
+
+case "${1:-}" in -h|--help) usage; exit 0 ;; esac
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --check) mode=check ;;
+    --json) json=1 ;;
+    -h|--help) usage; exit 0 ;;
+    -*) die 2 "unknown flag $1 (try --help)" ;;
+    *) [ "$dir" = build/video-fixtures ] || die 2 "one directory only, got $1"
+       dir=$1 ;;
+  esac
+  shift
+done
+[ $json -eq 1 ] && [ "$mode" = "make" ] && die 2 "--json needs --check; making prints progress to stderr"
+
+need ffmpeg
+need convert
+need identify
+need ffprobe
+
+# name | width | height | seconds | first colour | second colour | keyframes
+# `single` gives one keyframe for the whole clip, so the fast nokey seek finds
+# nothing and the extractor has to fall back.
+cases=(
+  "half-red-green|320|180|2|red|green|many"
+  "half-one-keyframe|320|180|2|red|green|single"
+  "half-odd-size|322|180|2|blue|yellow|many"
+  "half-portrait|180|320|2|white|black|many"
+  "half-tiny|16|16|2|magenta|cyan|many"
+)
+
+# The centre colour each fixture's midpoint must show, matched to its class.
+expect_colour() {
+  local want=$1 got=$2 r=$3 g=$4 b=$5
+  case "$want" in
+    red)    [ "$r" -gt 150 ] && [ "$g" -lt 90 ] && [ "$b" -lt 90 ] ;;
+    green)  [ "$g" -gt 110 ] && [ "$r" -lt 90 ] && [ "$b" -lt 90 ] ;;
+    blue)   [ "$b" -gt 150 ] && [ "$r" -lt 90 ] && [ "$g" -lt 90 ] ;;
+    yellow) [ "$r" -gt 180 ] && [ "$g" -gt 180 ] && [ "$b" -lt 110 ] ;;
+    white)  [ "$r" -gt 200 ] && [ "$g" -gt 200 ] && [ "$b" -gt 200 ] ;;
+    black)  [ "$r" -lt 60 ] && [ "$g" -lt 60 ] && [ "$b" -lt 60 ] ;;
+    magenta) [ "$r" -gt 150 ] && [ "$b" -gt 150 ] && [ "$g" -lt 90 ] ;;
+    cyan)   [ "$g" -gt 150 ] && [ "$b" -gt 150 ] && [ "$r" -lt 90 ] ;;
+    *) return 1 ;;
+  esac || { printf '  wanted %s, centre rgb(%s,%s,%s)\n' "$want" "$r" "$g" "$b" >&2; return 1; }
+}
+
+make_one() {
+  local name=$1 w=$2 h=$3 secs=$4 c1=$5 c2=$6 keys=$7 half
+  half=$(awk -v s="$secs" 'BEGIN { printf "%.3f", s / 2 }')
+  local gop=(-g 1)
+  [ "$keys" = single ] && gop=(-g 100000 -keyint_min 100000)
+  ffmpeg -y -v error \
+    -f lavfi -i "color=c=${c1}:s=${w}x${h}:d=${half}:r=25" \
+    -f lavfi -i "color=c=${c2}:s=${w}x${h}:d=${half}:r=25" \
+    -filter_complex "[0:v][1:v]concat=n=2:v=1:a=0,format=yuv420p" \
+    "${gop[@]}" -movflags +faststart -t "$secs" "$dir/$name.mp4" \
+    2>/dev/null || die 3 "ffmpeg failed on $name.mp4"
+}
+
+# Extracts the frame at duration/2 exactly as Fondly does, into $dir/$name.mid.png.
+extract_mid() {
+  local name=$1 half
+  half=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$dir/$name.mp4" 2>/dev/null) ||
+    return 1
+  half=$(awk -v d="${half:-0}" 'BEGIN { if (d <= 0) d = 0; printf "%.3f", d / 2 }')
+  ffmpeg -y -v error -threads 1 -skip_frame nokey -noaccurate_seek -ss "$half" \
+    -i "$dir/$name.mp4" -an -sn -frames:v 1 "$dir/$name.mid.png" 2>/dev/null &&
+    [ -s "$dir/$name.mid.png" ] && return 0
+  # The nokey seek found nothing (one long keyframe): an accurate seek instead.
+  ffmpeg -y -v error -threads 1 -ss "$half" -i "$dir/$name.mp4" -an -sn -frames:v 1 \
+    "$dir/$name.mid.png" 2>/dev/null && [ -s "$dir/$name.mid.png" ]
+}
+
+check_one() {
+  local name=$1 w=$2 h=$3 secs=$4 c1=$5 c2=$6 keys=$7
+  local png="$dir/$name.mid.png"
+  if [ ! -f "$dir/$name.mp4" ]; then
+    printf 'FAIL %s: missing\n' "$name"
+    return 1
+  fi
+  if ! extract_mid "$name"; then
+    printf 'FAIL %s: ffmpeg could not extract a midpoint frame\n' "$name"
+    return 1
+  fi
+  local size got w2 h2
+  size=$(identify -format '%w %h' "$png" 2>/dev/null) || { printf 'FAIL %s: not an image\n' "$name"; return 1; }
+  read -r w2 h2 <<<"$size"
+  if [ "$w2" -ne "$w" ] || [ "$h2" -ne "$h" ]; then
+    printf 'FAIL %s: midpoint is %sx%s, want %sx%s\n' "$name" "$w2" "$h2" "$w" "$h"
+    return 1
+  fi
+  got=$(convert "$png" -resize '1x1!' -format '%[fx:int(255*r)],%[fx:int(255*g)],%[fx:int(255*b)]' info: 2>/dev/null) ||
+    { printf 'FAIL %s: convert failed\n' "$name"; return 1; }
+  local r g b
+  IFS=, read -r r g b <<<"$got"
+  if ! expect_colour "$c2" "$got" "$r" "$g" "$b" >/dev/null 2>&1; then
+    printf 'FAIL %s: midpoint is not %s (rgb %s,%s,%s)\n' "$name" "$c2" "$r" "$g" "$b"
+    return 1
+  fi
+  printf 'PASS %s %sx%s mid=%s\n' "$name" "$w" "$h" "$c2"
+}
+
+make_all() {
+  mkdir -p "$dir" || die 3 "cannot create $dir"
+  printf '%s: writing fixtures to %s\n' "$prog" "$dir" >&2
+  local spec name w h secs c1 c2 keys
+  for spec in "${cases[@]}"; do
+    IFS='|' read -r name w h secs c1 c2 keys <<<"$spec"
+    make_one "$name" "$w" "$h" "$secs" "$c1" "$c2" "$keys"
+    printf '%s: made %s.mp4\n' "$prog" "$name" >&2
+  done
+  # A truncated copy pins the failure path: the extractor must not invent a frame.
+  # Cutting inside the header leaves no readable index at all.
+  head -c 100 "$dir/half-red-green.mp4" >"$dir/broken.mp4" || die 3 "cannot truncate"
+  printf '%s: made broken.mp4\n' "$prog" >&2
+}
+
+run_checks() {
+  local failed=0 spec name w h secs c1 c2 keys
+  for spec in "${cases[@]}"; do
+    IFS='|' read -r name w h secs c1 c2 keys <<<"$spec"
+    check_one "$name" "$w" "$h" "$secs" "$c1" "$c2" "$keys" || failed=$((failed + 1))
+  done
+  # The broken fixture must fail to extract; a frame here means the deck lies.
+  if extract_mid broken >/dev/null 2>&1 && [ -s "$dir/broken.mid.png" ]; then
+    printf 'FAIL broken: a truncated video produced a frame\n'
+    failed=$((failed + 1))
+  else
+    printf 'PASS broken no frame\n'
+  fi
+  return "$failed"
+}
+
+if [ "$mode" = "make" ]; then
+  make_all
+fi
+if [ $json -eq 1 ]; then
+  printf '{"fixtures":['
+  first=1
+  bad=0
+  for spec in "${cases[@]}"; do
+    IFS='|' read -r name w h secs c1 c2 keys <<<"$spec"
+    [ $first -eq 1 ] || printf ','
+    first=0
+    printf '{"name":"%s","w":%s,"h":%s,"mid":"%s","ok":' "$name" "$w" "$h" "$c2"
+    if check_one "$name" "$w" "$h" "$secs" "$c1" "$c2" "$keys" >/dev/null 2>&1; then
+      printf 'true}'
+    else
+      printf 'false}'
+      bad=1
+    fi
+  done
+  printf ']}\n'
+  # The truncated fixture must not yield a frame; a frame here means the deck lies.
+  if extract_mid broken >/dev/null 2>&1 && [ -s "$dir/broken.mid.png" ]; then
+    bad=1
+  fi
+  [ $bad -eq 0 ] || exit 3
+  exit 0
+fi
+run_checks
+rc=$?
+if [ $rc -ne 0 ]; then
+  printf '%s: %s fixture(s) failed\n' "$prog" "$rc" >&2
+  exit 3
+fi
+printf '%s: all fixtures extract their halfway frame\n' "$prog"
