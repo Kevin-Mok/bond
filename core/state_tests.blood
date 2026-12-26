@@ -295,3 +295,167 @@ test "full_screen_toggles_and_says_which_way" {
     assert off[0u64] == Effect.Fullscreen { on: false }
     }
 }
+
+/// An entry named `f<i>.jpg` under `dir`, built by hand so the test needs no folder on disk.
+priv fn st_entry(dir: str, i: u64) -> Entry {
+    let name: str = "f${i}.jpg"
+    let path: str = std.path.join(dir, name)
+    Entry {
+        path: path,
+        name: name,
+        kind: Kind.Image,
+        mtime: i.to_i64(),
+        taken: i.to_i64(),
+        size: 1u64,
+    }
+}
+
+/// A grid state whose entries are `count` image files, with no folder and no window.
+priv fn st_grid_state(dir: str, count: u64) -> State {
+    let entries: Vec<Entry> = Vec.new()
+    for i in 0..count {
+        entries.push(st_entry(dir, i))
+    }
+    State {
+        dir: dir.clone(),
+        entries: entries,
+        cell: 100.0,
+        visible: (0u64, 0u64),
+        win: (0.0, 0.0),
+        view: PhotoView { zoom: 1.0, pan: (0.0, 0.0), quarter_turns: 0 },
+    }
+}
+
+/// A grid geometry of 100 pt tiles with a 10 pt gap, as the marquee tests prove them.
+priv fn st_grid_geo(cols: u64) -> Geo {
+    Geo { cols: cols, size: (100.0, 100.0), gap: 10.0, rows: false }
+}
+
+/// The marked files' names, in entry order.
+priv fn st_mark_names(s: State) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    for i in 0..s.marked.len() {
+        out.push(std.path.file_name(s.marked[i].clone()) ?? "")
+    }
+    out
+}
+
+/// Whether one effect is a `DragFiles` of exactly `paths`.
+priv fn st_drags(effects: [Effect], paths: [str]) -> bool {
+    for e in effects {
+        match e {
+            .DragFiles { paths: dragged } => {
+                if dragged.len() == paths.len() {
+                    let same: bool = true
+                    for i in 0..paths.len() {
+                        if dragged[i] != paths[i] {
+                            same = false
+                        }
+                    }
+                    if same {
+                        return true
+                    }
+                }
+            },
+            _ => {}
+        }
+    }
+    false
+}
+
+test "set_cell_takes_the_slider_columns" {
+    provide { std.sys.Fs.Empty } {
+        let s: State = st_grid_state("/photos", 3u64)
+        let effects: Vec<Effect> = apply(mut s, .SetCell(160.0, 4u64), 0u64)
+        assert effects.len() == 0u64
+        assert s.cell == 160.0
+        assert s.snap_cols == .Some(4u64)
+    }
+}
+
+test "drag_box_begin_holds_a_box_and_no_marks" {
+    provide { std.sys.Fs.Empty } {
+        let s: State = st_grid_state("/photos", 6u64)
+        assert s.marquee.is_none()
+        let effects: Vec<Effect> =
+            apply(mut s, .DragBoxBegin((0.0, 0.0), false, st_grid_geo(3)), 0u64)
+        assert s.marquee.is_some()
+        assert s.marked.len() == 0u64
+        assert effects.len() == 0u64
+    }
+}
+
+test "drag_box_to_marks_the_tiles_under_it" {
+    provide { std.sys.Fs.Empty } {
+        let s: State = st_grid_state("/photos", 6u64)
+        let _ = apply(mut s, .DragBoxBegin((5.0, 5.0), false, st_grid_geo(3)), 0u64)
+        let moved: Vec<Effect> = apply(mut s, .DragBoxTo((215.0, 215.0)), 0u64)
+        assert st_mark_names(s) == ["f0.jpg", "f1.jpg", "f3.jpg", "f4.jpg"]
+        assert s.selected == 4u64
+        assert moved.len() == 1u64
+        assert moved[0u64] == Effect.ShowSelected
+    }
+}
+
+test "drag_box_end_drops_the_box_and_keeps_the_marks" {
+    provide { std.sys.Fs.Empty } {
+        let s: State = st_grid_state("/photos", 6u64)
+        let _ = apply(mut s, .DragBoxBegin((5.0, 5.0), false, st_grid_geo(3)), 0u64)
+        let _ = apply(mut s, .DragBoxTo((215.0, 215.0)), 0u64)
+        let ended: Vec<Effect> = apply(mut s, .DragBoxEnd(false), 0u64)
+        assert s.marquee.is_none()
+        assert st_mark_names(s) == ["f0.jpg", "f1.jpg", "f3.jpg", "f4.jpg"]
+        assert ended.len() == 0u64
+    }
+}
+
+test "an_escaped_drag_box_restores_the_marks" {
+    provide { std.sys.Fs.Empty } {
+        let s: State = st_grid_state("/photos", 6u64)
+        let _ = apply(mut s, .ToggleMark(0), 0u64)
+        let _ = apply(mut s, .ToggleMark(5), 0u64)
+        assert st_mark_names(s) == ["f0.jpg", "f5.jpg"]
+        let _ = apply(mut s, .DragBoxBegin((5.0, 5.0), true, st_grid_geo(3)), 0u64)
+        let _ = apply(mut s, .DragBoxTo((215.0, 215.0)), 0u64)
+        let _ = apply(mut s, .DragBoxEnd(true), 0u64)
+        assert st_mark_names(s) == ["f0.jpg", "f5.jpg"]
+        assert s.marquee.is_none()
+    }
+}
+
+test "drag_out_carries_every_marked_file" {
+    provide { std.sys.Fs.Empty } {
+        let s: State = st_grid_state("/photos", 6u64)
+        let _ = apply(mut s, .ToggleMark(1), 0u64)
+        let _ = apply(mut s, .ToggleMark(3), 0u64)
+        let out: Vec<Effect> = apply(mut s, .DragOut(1), 0u64)
+        let paths: Vec<str> = Vec.new()
+        paths.push(s.entries[1].path.clone())
+        paths.push(s.entries[3].path.clone())
+        assert out.len() == 1u64
+        assert st_drags(out, paths.view_of())
+    }
+}
+
+test "drag_out_of_an_unmarked_file_carries_only_it" {
+    provide { std.sys.Fs.Empty } {
+        let s: State = st_grid_state("/photos", 3u64)
+        let _ = apply(mut s, .ToggleMark(0), 0u64)
+        let _ = apply(mut s, .ToggleMark(1), 0u64)
+        let out: Vec<Effect> = apply(mut s, .DragOut(2), 0u64)
+        let paths: Vec<str> = Vec.new()
+        paths.push(s.entries[2].path.clone())
+        assert out.len() == 1u64
+        assert st_drags(out, paths.view_of())
+    }
+}
+
+test "drag_out_past_the_end_asks_for_nothing" {
+    provide { std.sys.Fs.Empty } {
+        let s: State = st_grid_state("/photos", 2u64)
+        let _ = apply(mut s, .ToggleMark(0), 0u64)
+        let out: Vec<Effect> = apply(mut s, .DragOut(9), 0u64)
+        assert out.len() == 0u64
+        assert s.marked.len() == 1u64
+    }
+}

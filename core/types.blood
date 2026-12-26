@@ -148,7 +148,7 @@ pub struct Pane {
     h: f32
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, Show)
 pub struct Geo {
     cols: u64
     /// A tile's or row's width and height.
@@ -220,6 +220,7 @@ pub enum Effect {
     SavePrefs
     Fullscreen { on: bool }
     WritePick { paths: Vec<str> }
+    DragFiles { paths: Vec<str> }
 }
 
 /// The copy sizes a tile can show. `Full` is the original, never on disk.
@@ -287,6 +288,16 @@ pub enum Action {
     /// Open the tile menu at a point in window points. Grid only.
     OpenMenu(u64, (f32, f32))
     CloseMenu
+    /// Set the grid's cell side and the column count the slider snapped to. Grid only.
+    SetCell(f32, u64)
+    /// Start a drag box at a grid point; `add` keeps the marks and `geo` is the laid-out grid.
+    DragBoxBegin((f32, f32), bool, Geo)
+    /// Move the open drag box to a grid point.
+    DragBoxTo((f32, f32))
+    /// Remove the drag box; `escaped` restores the marks from before the drag.
+    DragBoxEnd(bool)
+    /// Drag entry `i` to another app: the marked files when it is marked, else only it.
+    DragOut(u64)
     /// Mark or unmark file `i` alone, as its checkbox does. Grid only.
     ToggleCheck(u64)
     /// Drop every mark. Grid only.

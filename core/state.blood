@@ -122,6 +122,19 @@ pub fn apply(mut s: State, a: Action, now_ms: u64) -> Vec<Effect> needs { std.sy
         // The clear above closed any open menu; this opens the new one.
         .OpenMenu(index, at) => open_menu(mut s, index, at),
         .CloseMenu => {}
+        .SetCell(cell, cols) => {
+            s.cell = cell
+            s.snap_cols = .Some(cols)
+        },
+        .DragBoxBegin(at, add, geo) => drag_begin(mut s, at, add, geo),
+        .DragBoxTo(at) => drag_to(mut s, at),
+        .DragBoxEnd(escaped) => drag_end(mut s, escaped),
+        .DragOut(index) => {
+            let paths: Vec<str> = drag_paths(s, index)
+            if paths.len() > 0u64 {
+                effects.push(Effect.DragFiles { paths: paths })
+            }
+        },
         .SetSort(sort) => {
             let was: Sort = s.sort
             set_sort(mut s, sort)
@@ -198,6 +211,23 @@ priv fn centre(s: State) -> (f32, f32) {
 /// Actions that drop the marks: a new selection, a type-ahead search, or a clear.
 priv fn clears_marked(a: Action) -> bool {
     a is .Select(_) | .Move(_) | .Row(_) | .First | .Last | .Type(_) | .ClearMarks
+}
+
+/// The paths a drag-out offers: every marked file in entry order when `index` is one of them,
+/// else only entry `index`'s path. Out of range answers nothing.
+priv fn drag_paths(s: State, index: u64) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    if index >= s.entries.len() {
+        return out
+    }
+    let path: str = s.entries[index].path.clone()
+    for i in 0..s.marked.len() {
+        if s.marked[i] == path {
+            return s.marked.clone()
+        }
+    }
+    out.push(path)
+    out
 }
 
 /// Adds every effect of `more` to `effects`.

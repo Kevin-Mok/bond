@@ -863,6 +863,9 @@ fn window_loop(mut state: bondcore.State, mut work: Loader, store: Store, mut sh
                     },
                     .None => (),
                 },
+                .DragFiles { paths } => {
+                    let _ = sh.drag_files(paths.view_of())
+                },
             }
         }
         if quit || !open {
