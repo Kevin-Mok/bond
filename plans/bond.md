@@ -319,6 +319,7 @@ Step 6's app files are new, so they ship as sequential shards, one eco worker at
 | **`grid-chrome`** | `app/grid.blood` | top bar, zoom slider, tile menus, drag box drawing, drag-out gesture, selection chrome, tile aspect from `Pool.size` | `scripts/check app/grid.blood N` |
 | **`folder-mosaic`** | `app/grid.blood`, `app/pool.blood` | folder tiles draw a live mosaic from the folder's own S/M copies, replacing the flat folder label | `scripts/check app/grid.blood N` and `scripts/check app/pool.blood N` |
 | **`window-size`** | `app/app.blood` | the layout learns the real window size: `ui.Window.pixel_size` answers `0x0` for a live window, so `State.win`/`scale` stay at the 1200 pt default and the grid lays out 5 columns inside a 3830 px window | `scripts/check app/app.blood N` plus a real-window screenshot at two sizes |
+| **`video-thumbs`** | `app/app.blood`, `app/loader.blood`, `native/build.blood` | video tiles get a thumbnail: the frame at `duration / 2` from `ffmpeg` on a builder thread, halved and BC7-encoded through the existing `native/build` path, because the pool pipeline skips every `Kind.Video` entry today | `scripts/check app/loader.blood N` and `scripts/video-fixtures --check` |
 | **`viewer-full`** | `app/viewer.blood` | pan/zoom/rotate, 100%, full-size uploads, next/previous, video seam | `scripts/check app/viewer.blood N` |
 | **`app-video`** | `app/video.blood` | bvid `Player` child window, bar, full screen, quit reasons | `scripts/check app/video.blood N` |
 | **`scenes-bench`** | `app/scenes.blood`, `app/bench.blood` | `--scene`, `--snap`, `BOND_BENCH` rows | `scripts/check app/bench.blood N` |
@@ -354,7 +355,7 @@ pub fn Loader.close(move l: Loader)
 
 0.0.22 has no detached task: `fork` is refused outside a lexical `scope`, so the app opens the scope and forks four `Loader.work(Loader.share(loader))`, and `close(move l)` stops and wakes every worker before the scope joins them. `Loader.want` needs a `Clock`. With no sharp root, a K1 or K2 job answers an empty read at once, so a pool slot is marked failed rather than staying handed forever. `Store.page` is the square BC7 page chain `Window.upload_bc7` takes (levels 4 px to the class edge, smallest first); its `w`/`h` are the copy level that class shows, so drawing can keep the picture's aspect.
 
-Class edges: S 128, M 512, K1 1024, K2 2048. S and M read `.bm`; K1 and K2 read `.bl`. A read picks the largest level whose long edge is at or under the class edge, else the smallest. Known gaps carried to later cards: EXIF orientation is read but copies are not rotated yet; `--cache` tree mode; scenes and bench.
+Class edges: S 128, M 512, K1 1024, K2 2048. S and M read `.bm`; K1 and K2 read `.bl`. A read picks the largest level whose long edge is at or under the class edge, else the smallest. Known gaps carried to later cards: EXIF orientation is read but copies are not rotated yet; `--cache` tree mode; scenes and bench. Video tiles show only the `VID` label because `frame_work` skips every entry whose kind is not `Image` and `native/build` decodes JPEG and HEIF alone, so no copy is ever built for a video (`video-thumbs`); `scripts/video-fixtures` makes the fixtures that card needs, two solid halves each, so the frame at `duration / 2` has a known colour.
 
 ## Worker prompt
 
