@@ -306,6 +306,46 @@ pickbar(s: State, p: Pick, mut v: ui.View<Action>)
 
 Each card is one shard: branch `bond-CARD`, worktree `.worktrees/bond-CARD`, owning only its file and tests. No two cards share a file. At most 6 workers run at once. Claude reruns the done-check, reads the diff, and merges with `scripts/merge-card CARD FILE MIN`. One retry with the failure text, then Claude finishes the card. Workers cannot see pictures, so Claude checks every view by screenshot.
 
+### Join stage 3 cards
+
+Step 6's app files are new, so they ship as sequential shards, one eco worker at a time. Each worker edits only the files its brief names; the next card may edit the same file, because cards never run together.
+
+| Card | Files | Holds | Done-check |
+|---|---|---|---|
+| **`app-copies`** | `core/thumbs.blood`, `app/loader.blood` | copy keys and paths, shared thumbnails, level reads from `.bm`/`.bl`, background builds, NVMe/USB slots | `scripts/check core/thumbs.blood 5` and `scripts/check app/loader.blood 6` |
+| **`app-shell`** | `app/main.blood`, `app/app.blood`, `app/grid.blood`, `app/viewer.blood` | args, prefs, window loop, keys, `apply`, effects, trash/open, pool pump, grid tiles, flat viewer | `blood check core native app` 0 plus the `BOND_SMOKE` window run |
+| **`grid-chrome`** | `app/grid.blood` | top bar, zoom slider, tile menus, marquees, mosaics, drag-out, selection chrome | `scripts/check app/grid.blood N` |
+| **`viewer-full`** | `app/viewer.blood` | pan/zoom/rotate, 100%, full-size uploads, next/previous, video seam | `scripts/check app/viewer.blood N` |
+| **`app-video`** | `app/video.blood` | bvid `Player` child window, bar, full screen, quit reasons | `scripts/check app/video.blood N` |
+| **`scenes-bench`** | `app/scenes.blood`, `app/bench.blood` | `--scene`, `--snap`, `BOND_BENCH` rows | `scripts/check app/bench.blood N` |
+
+The app seams are fixed, so later cards do not drift:
+
+```blood
+// app/app.blood
+pub fn app_view(s: bondcore.State, p: Pool, mut v: ui.View<bondcore.Action>)
+// app/grid.blood
+pub fn grid_view(s: bondcore.State, p: Pool, mut v: ui.View<bondcore.Action>)
+pub fn lay_out_grid(mut s: bondcore.State, width: f32) -> bondcore.Geo
+// app/viewer.blood
+pub fn viewer_view(s: bondcore.State, p: Pool, mut v: ui.View<bondcore.Action>)
+// app/loader.blood
+pub struct Store { m_root: str, sharp_root: Option<str> }
+pub fn Store.new(cache: str, sharp_root: Option<str>) -> Store
+pub fn Store.m_file(s: Store, key: str) -> str
+pub fn Store.l_file(s: Store, key: str) -> Option<str>
+pub fn Store.read(s: Store, key: str, c: bondcore.Class) -> PoolReady
+pub fn Store.build(s: Store, src: str) -> bool
+pub struct Loader
+pub fn Loader.new(store: Store) -> Loader
+pub fn Loader.want(mut l: Loader, job: PoolJob)
+pub fn Loader.build(mut l: Loader, src: str, now_ms: u64)
+pub fn Loader.pump(mut l: Loader) -> Vec<PoolReady>
+pub fn Loader.close(mut l: Loader)
+```
+
+Class edges: S 128, M 512, K1 1024, K2 2048. S and M read `.bm`; K1 and K2 read `.bl`. A read picks the largest level whose long edge is at or under the class edge, else the smallest. Known gaps carried to later cards: EXIF orientation is read but copies are not rotated yet; `--cache` tree mode; scenes and bench.
+
 ## Worker prompt
 
 **Target:** `opendesign/deepseek-v4.1-flash-eco` through `handoff-sa`, one new process per card, under 50k tokens.
