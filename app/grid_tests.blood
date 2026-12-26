@@ -1,6 +1,6 @@
-/// The grid's layout arithmetic, from `ui/grid.rs`'s `cols_for`/`tile_h`/`visible` rules. This
-/// card draws the tiles; the top bar and the scroll view come later, so the rows on screen are
-/// worked out here and tested without a window.
+/// The grid's layout, chrome arithmetic and tile input, from `ui/grid.rs`'s `cols_for`/`tile_h`/
+/// `visible` rules, `count_label`, `sort_label`, `path_parts`, the slider, `press_action` and
+/// `menu_origin`, plus `ui/select.rs`'s `START_TRAVEL`. The window itself is the app's.
 namespace bond
 
 /// An image called `name` in `/photos`.
@@ -32,16 +32,36 @@ priv fn gt_state(count: u64, cell: f32, win: (f32, f32)) -> bondcore.State {
     }
 }
 
+/// A left press on a tile at `x, y` inside `rect`, with `mods` and `clicks`.
+priv fn gt_press(mods: ui.Mods, clicks: u32, x: f32, y: f32, rect: ui.Rect) -> ui.InputEvent {
+    ui.InputEvent {
+        kind: .Down { button: .Left, clicks },
+        x,
+        y,
+        rect,
+        mods,
+        time_ns: 0u64,
+    }
+}
+
+/// The action a reply sends, or none when it consumed the event silently.
+priv fn gt_sent(reply: ui.Reply<bondcore.Action>) -> Option<bondcore.Action> {
+    match reply {
+        .Send(action) => .Some(action.clone()),
+        .Take | .Pass => .None,
+    }
+}
+
 test "visible_span_holds_the_rows_on_screen" {
     let s: bondcore.State = gt_state(100u64, 160.0, (1200.0, 800.0))
     s.selected = 40u64
     let geo: bondcore.Geo = lay_out_grid(mut s, 812.0)
-    // Four tiles across, and the four rows the grid's height holds.
+    // Four tiles across, and the three rows the grid's height holds under the top bar.
     assert geo.cols == 4u64
     assert geo.gap == GRID_GAP
     assert geo.size == (160.0, 180.0)
     let shown: u64 = s.visible.1 - s.visible.0
-    assert shown == geo.cols * 4u64
+    assert shown == geo.cols * 3u64
     // The selection is on screen, and the span starts and ends on row edges.
     assert s.visible.0 <= 40u64 && 40u64 < s.visible.1
     assert s.visible.0 % geo.cols == 0u64
@@ -70,4 +90,90 @@ test "last_is_exclusive" {
     assert s.visible.1 == s.visible.0 + shown
     assert s.visible.1 <= s.entries.len()
     assert shown < s.entries.len()
+}
+
+test "grid_height_keeps_room_for_the_top_bar" {
+    let s: bondcore.State = gt_state(12u64, 160.0, (1200.0, 800.0))
+    assert grid_height(s) == 800.0 - GRID_TOP_BAR_H - STATUS_BAR_H
+    let picking: bondcore.State = gt_state(12u64, 160.0, (1200.0, 800.0))
+    picking.pick = .Some(bondcore.Pick { mode: .Open, out: "/tmp/pick-out" })
+    // The picker's own bar replaces the status bar.
+    assert grid_height(picking) == 800.0 - GRID_TOP_BAR_H - PICK_BAR_H
+}
+
+test "counts_and_sort_labels_read_like_fondly" {
+    assert count_label(0u64) == "0 items"
+    assert count_label(1u64) == "1 item"
+    assert count_label(7u64) == "7 items"
+    assert sort_label(bondcore.SortKey.Date) == "Date"
+    assert sort_label(bondcore.SortKey.Name) == "Name"
+    assert sort_label(bondcore.SortKey.Type) == "Type"
+    assert sort_label(bondcore.SortKey.Size) == "Size"
+    assert sort_label(bondcore.SortKey.Modified) == "Modified"
+    assert sort_label(bondcore.SortKey.Created) == "Created"
+    assert sort_label(bondcore.SortKey.Ext) == "Ext"
+}
+
+test "crumbs_walk_from_the_root_down" {
+    let parts: Vec<(str, str)> = crumb_parts("/a/b/c")
+    assert parts.len() == 4u64
+    assert parts[0u64] == ("/", "/")
+    assert parts[1u64] == ("a", "/a")
+    assert parts[2u64] == ("b", "/a/b")
+    assert parts[3u64] == ("c", "/a/b/c")
+    // The root alone is one crumb that goes to itself.
+    let root: Vec<(str, str)> = crumb_parts("/")
+    assert root.len() == 1u64
+    assert root[0u64] == ("/", "/")
+}
+
+test "slider_cell_sizes_round_trip_their_column_count" {
+    for cols in 1u64..=10u64 {
+        assert cols_for(812.0, cell_for_cols(812.0, cols)) == cols
+    }
+    // A narrow grid cannot fit ten columns even at the smallest cell.
+    assert cell_for_cols(300.0, 10u64) == 24.0
+}
+
+test "the_slider_fraction_matches_the_columns" {
+    assert slider_frac(812.0, cell_for_cols(812.0, 4u64)) == 3.0 / 9.0
+    // A one-column grid sits at the far left.
+    assert slider_frac(812.0, 812.0) == 0.0
+}
+
+test "presses_mark_by_modifier" {
+    let rect: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 160.0, h: 180.0 }
+    let shift: ui.InputEvent = gt_press(ui.Mods { shift: true }, 1u32, 40.0, 40.0, rect)
+    assert gt_sent(tile_press(4u64, move shift)) == .Some(.MarkTo(4u64))
+    let ctrl: ui.InputEvent = gt_press(ui.Mods { ctrl: true }, 1u32, 40.0, 40.0, rect)
+    assert gt_sent(tile_press(4u64, move ctrl)) == .Some(.ToggleMark(4u64))
+    let opt: ui.InputEvent = gt_press(ui.Mods { opt: true }, 1u32, 40.0, 40.0, rect)
+    assert gt_sent(tile_press(4u64, move opt)) == .Some(.ToggleMark(4u64))
+    let plain: ui.InputEvent = gt_press(ui.Mods {}, 1u32, 40.0, 40.0, rect)
+    assert gt_sent(tile_press(4u64, move plain)) == .Some(.Select(4u64))
+    // A second click in the same press opens the tile.
+    let again: ui.InputEvent = gt_press(ui.Mods {}, 2u32, 40.0, 40.0, rect)
+    assert gt_sent(tile_press(4u64, move again)) == .Some(.Open)
+}
+
+test "the_menu_opens_where_the_tile_was_pressed" {
+    let rect: ui.Rect = ui.Rect { x: 280.0, y: 240.0, w: 160.0, h: 180.0 }
+    let press: ui.InputEvent = ui.InputEvent {
+        kind: .Down { button: .Right, clicks: 1u32 },
+        x: 20.0,
+        y: 18.0,
+        rect,
+        mods: ui.Mods {},
+        time_ns: 0u64,
+    }
+    // The menu takes the window point, and `dialogs.blood` keeps it inside the window.
+    assert gt_sent(tile_press(2u64, move press)) == .Some(.OpenMenu(2u64, (300.0, 258.0)))
+}
+
+test "a_tile_keeps_its_picture_aspect" {
+    assert fit_in_cell(1600.0, 1200.0, 160.0) == (160.0, 120.0)
+    assert fit_in_cell(1200.0, 1600.0, 160.0) == (120.0, 160.0)
+    // With no size, or no size answer, the box stays the square cell.
+    assert fit_in_cell(0.0, 0.0, 160.0) == (160.0, 160.0)
+    assert fit_in_cell(1600.0, 0.0, 160.0) == (160.0, 160.0)
 }

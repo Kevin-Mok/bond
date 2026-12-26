@@ -1,27 +1,43 @@
-/// The grid screen: the tile layout and one tile per entry, after Fondly's `ui/grid.rs`. Card
-/// `app-shell` ships the flat first version: tiles, selection, marks, a press and a double press.
-/// The top bar, zoom slider, tile menu, marquees, mosaics and drag-out come with `grid-chrome`.
+/// The grid screen: the top bar over the tile layout, after Fondly's `ui/grid.rs` and
+/// `ui/select.rs`. Card `grid-chrome` adds the bar, the zoom slider, the tile chrome, the drag box
+/// and the drag-out gesture; folder mosaics and the scroll view come with later cards.
 ///
 /// `lay_out_grid` is the arithmetic the app calls before every draw: columns from the cell and
 /// the grid's width, and the range of entries on screen. The app owns the scrolling, so the first
 /// row is the one the screen showed last frame, pulled back to the selected tile when the
-/// selection moved off the screen.
+/// selection moved off the screen. The bar is drawn here, so the layout keeps its room.
 namespace bond
 
 /// The gap between tiles and the space around them, from Fondly's `theme.rs`.
 pub const GRID_GAP: f32 = 12.0
 /// The strip under a tile that holds its name, from `ui/grid.rs`.
 pub const GRID_NAME_H: f32 = 20.0
-/// Below this cell side a tile shows no name, as Fondly's `name_visible` decides.
-priv const GRID_NAME_MIN_CELL: f32 = 120.0
+/// The top bar's height, from Fondly's `theme::TOP_BAR_H`.
+pub const GRID_TOP_BAR_H: f32 = 44.0
+/// The zoom slider's track width and thumb diameter, in points.
+pub const SLIDER_W: f32 = 120.0
+priv const SLIDER_TRACK_H: f32 = 4.0
+priv const THUMB: f32 = 10.0
+/// The slider snaps to this many columns, from 1 tile across to 10 tiles across.
+pub const SLIDER_MAX_COLS: u64 = 10u64
+/// The smallest cell the slider may pick while it reaches ten columns.
+pub const SLIDER_MIN_CELL: f32 = 24.0
+/// How far the pointer travels before a press on a tile becomes a drag-out, from
+/// `ui/select.rs`'s `START_TRAVEL`.
+priv const START_TRAVEL: f32 = 4.0
 /// A tile's corner radius, from Fondly's `theme.rs`.
 priv const GRID_RADIUS: f32 = 6.0
-/// The side of the mark badge in a tile's corner, in points.
-priv const GRID_BADGE: f32 = 10.0
+/// Below this cell side a tile shows no name, as Fondly's `name_visible` decides.
+priv const GRID_NAME_MIN_CELL: f32 = 120.0
+/// The play badge and the marked tile's checkbox, in points, and the checkbox's inset.
+priv const GRID_PLAY: f32 = 10.0
+priv const GRID_CHECK: f32 = 12.0
+priv const GRID_CHECK_INSET: f32 = 6.0
 
 /// The grid's "surface", "raised", "border", "text", "muted" and "accent", from Fondly's
 /// `theme.rs`, as the sidebar, list and dialogs use them.
 priv fn gr_surface() -> ui.Color { ui.Color.srgb(0x1du8, 0x20u8, 0x24u8, 1.0) }
+priv fn gr_panel() -> ui.Color { ui.Color.srgb(0x16u8, 0x18u8, 0x1bu8, 1.0) }
 priv fn gr_border() -> ui.Color { ui.Color.srgb(0x2au8, 0x2eu8, 0x33u8, 1.0) }
 priv fn gr_text() -> ui.Color { ui.Color.srgb(0xe6u8, 0xe8u8, 0xebu8, 1.0) }
 priv fn gr_muted() -> ui.Color { ui.Color.srgb(0x8bu8, 0x92u8, 0x9au8, 1.0) }
@@ -55,11 +71,11 @@ pub fn rows_for(height: f32, row_h: f32) -> u64 {
     std.num.max(std.f32.floor((y + GRID_GAP) / step).to_u64(), 1u64)
 }
 
-/// The grid's height in points: the window less the bar under it, which the picker's own bar
-/// replaces when one is open.
+/// The grid's height in points: the window less the top bar and the bar under it, which the
+/// picker's own bar replaces when one is open.
 pub fn grid_height(s: bondcore.State) -> f32 {
     let bar: f32 = if s.pick.is_some() { PICK_BAR_H } else { STATUS_BAR_H }
-    let h: f32 = s.win.1 - bar
+    let h: f32 = s.win.1 - GRID_TOP_BAR_H - bar
     std.f32.max(h, tile_h(s.cell))
 }
 
@@ -91,21 +107,122 @@ pub fn lay_out_grid(mut s: bondcore.State, width: f32) -> bondcore.Geo {
     bondcore.Geo { cols, size, gap: GRID_GAP, rows: false }
 }
 
+// ---- the chrome's arithmetic, from `ui/grid.rs` --------------------------------------
+
+/// "3 items", "1 item", "0 items", as Fondly's `count_label`.
+pub fn count_label(count: u64) -> str {
+    if count == 1u64 { "1 item" } else { "${count} items" }
+}
+
+/// The caption on the sort buttons, from Fondly's `sort_label`.
+pub fn sort_label(key: bondcore.SortKey) -> str {
+    match key {
+        bondcore.SortKey.Date => "Date",
+        bondcore.SortKey.Name => "Name",
+        bondcore.SortKey.Type => "Type",
+        bondcore.SortKey.Size => "Size",
+        bondcore.SortKey.Modified => "Modified",
+        bondcore.SortKey.Created => "Created",
+        bondcore.SortKey.Ext => "Ext",
+    }
+}
+
+/// The folders from the root down to `dir`, as (label, absolute path). The first label is `/`
+/// for the root component, as Fondly's `path_parts` walks `Path::components`.
+pub fn crumb_parts(dir: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = Vec.new()
+    out.push(("/", "/"))
+    let path: str = ""
+    for part in std.text.split(dir, "/") {
+        if part.len == 0u64 {
+            continue
+        }
+        path = "${path}/${part}"
+        out.push((part.clone(), path.clone()))
+    }
+    out
+}
+
+/// The cell side that puts `cols` tiles across `grid_w`, exactly as Fondly's `cell_for_cols`.
+pub fn cell_for_cols(grid_w: f32, cols: u64) -> f32 {
+    let w: f32 = std.f32.max(grid_w, SLIDER_MIN_CELL)
+    let n: f32 = std.num.clamp<u64>(cols, 1u64, SLIDER_MAX_COLS).to_f32()
+    let cell: f32 = std.f32.floor((w + GRID_GAP) / n - GRID_GAP)
+    std.f32.clamp(cell, SLIDER_MIN_CELL, w)
+}
+
+/// The slider position for a grid: 1 tile across is 0.0 and 10 tiles across is 1.0.
+pub fn slider_frac(grid_w: f32, cell: f32) -> f32 {
+    let cols: u64 = std.num.clamp<u64>(cols_for(std.f32.max(grid_w, 1.0), cell), 1u64, SLIDER_MAX_COLS)
+    let n: f32 = (cols - 1u64).to_f32()
+    n / (SLIDER_MAX_COLS - 1u64).to_f32()
+}
+
+/// The slider position for a snapped column count, from 1 tile across to 10.
+pub fn slider_frac_of(cols: u64) -> f32 {
+    let n: f32 = (std.num.clamp<u64>(cols, 1u64, SLIDER_MAX_COLS) - 1u64).to_f32()
+    n / (SLIDER_MAX_COLS - 1u64).to_f32()
+}
+
+/// The column count a slider fraction picks, from 1 tile across to 10.
+pub fn slider_cols(frac: f32) -> u64 {
+    std.num.clamp<u64>(1u64 + std.f32.round(std.f32.max(frac, 0.0) * (SLIDER_MAX_COLS - 1u64).to_f32()).to_u64(), 1u64, SLIDER_MAX_COLS)
+}
+
+/// The picture's box inside `cell`: its longest side is `cell`, its aspect kept. A zero or
+/// unknown size falls back to the square cell.
+pub fn fit_in_cell(w: f32, h: f32, cell: f32) -> (f32, f32) {
+    let side: f32 = std.f32.max(cell, 0.0)
+    if w <= 0.0 || h <= 0.0 || side <= 0.0 {
+        return (side, side)
+    }
+    let longest: f32 = std.f32.max(w, h)
+    if longest <= 0.0 {
+        return (side, side)
+    }
+    let scale: f32 = side / longest
+    (w * scale, h * scale)
+}
+
+/// What a press with `mods` on tile `index` means, as Fondly's `press_action`: extend from the
+/// anchor with Shift, toggle the mark with Ctrl or Opt, and otherwise select.
+pub fn press_action(mods: ui.Mods, index: u64) -> bondcore.Action {
+    if mods.shift {
+        .MarkTo(index)
+    } else if mods.ctrl || mods.opt {
+        .ToggleMark(index)
+    } else {
+        .Select(index)
+    }
+}
+
 /// The styles one grid frame reuses, built once per draw.
-@derive(Copy)
 priv struct GridStyles {
     ground: ui.StyleId,
     art: ui.StyleId,
     name: ui.StyleId,
     label: ui.StyleId,
     ring: ui.StyleId,
-    mark: ui.StyleId,
+    mark_ring: ui.StyleId,
+    check: ui.StyleId,
+    play: ui.StyleId,
+    bar: ui.StyleId,
+    bar_line: ui.StyleId,
+    bar_button: ui.StyleId,
+    bar_text: ui.StyleId,
+    bar_muted: ui.StyleId,
+    bar_accent: ui.StyleId,
+    track: ui.StyleId,
+    thumb: ui.StyleId,
+    drag_box: ui.StyleId,
 }
 
 /// The grid's styles for one frame.
 priv fn grid_styles(mut v: ui.View<bondcore.Action>) -> GridStyles {
     GridStyles {
-        ground: v.style(ui.Style {}),
+        ground: v.style(ui.Style {
+            clip_children: true,
+        }),
         art: v.style(ui.Style {
             bg: .Some(gr_surface()),
             radius: GRID_RADIUS,
@@ -122,28 +239,403 @@ priv fn grid_styles(mut v: ui.View<bondcore.Action>) -> GridStyles {
             border: .Some(gr_accent()),
             radius: GRID_RADIUS,
         }),
-        mark: v.style(ui.Style {
+        mark_ring: v.style(ui.Style {
+            border_w: 2.0,
+            border: .Some(ui.Color.with_alpha(gr_accent(), 0.45)),
+            radius: GRID_RADIUS,
+        }),
+        check: v.style(ui.Style {
             bg: .Some(gr_accent()),
             radius: 3.0,
+        }),
+        play: v.style(ui.Style {
+            bg: .Some(gr_accent()),
+            radius: 2.0,
+        }),
+        bar: v.style(ui.Style {
+            bg: .Some(gr_panel()),
+        }),
+        bar_line: v.style(ui.Style {
+            bg: .Some(gr_border()),
+        }),
+        bar_button: v.style(ui.Style {
+            radius: GRID_RADIUS,
+            hover_bg: .Some(gr_surface()),
+        }),
+        bar_text: v.style(ui.Style {
+            color: .Some(gr_text()),
+            font: bar_font(),
+        }),
+        bar_muted: v.style(ui.Style {
+            color: .Some(gr_muted()),
+            font: bar_font(),
+        }),
+        bar_accent: v.style(ui.Style {
+            color: .Some(gr_accent()),
+            font: ui.Font.sized(10.0, ui.FACE_MEDIUM),
+        }),
+        track: v.style(ui.Style {
+            bg: .Some(gr_border()),
+            radius: SLIDER_TRACK_H * 0.5,
+        }),
+        thumb: v.style(ui.Style {
+            bg: .Some(gr_accent()),
+            radius: THUMB * 0.5,
+        }),
+        drag_box: v.style(ui.Style {
+            border_w: 1.0,
+            border: .Some(ui.Color.with_alpha(gr_accent(), 0.6)),
+            radius: 2.0,
         }),
     }
 }
 
-/// What a press on tile `index` means: a double press opens it, any other left press selects it.
-/// Shift and Ctrl presses are the drag box's and the marks' business, which `grid-chrome` adds.
+// ---- the top bar ------------------------------------------------------------------
+
+/// How much room one bar caption row takes across, and the gap between rows.
+priv const BAR_PAD_X: f32 = 4.0
+priv const BAR_GAP: f32 = 2.0
+
+/// The bar's interior height: the row, less its border line and its padding.
+priv fn bar_inner_h() -> f32 {
+    GRID_TOP_BAR_H - 1.0 - 2.0 * GRID_GAP
+}
+
+/// The font every bar caption uses.
+priv fn bar_font() -> ui.Font {
+    ui.Font.sized(10.0, ui.FACE_REGULAR)
+}
+
+/// The width one bar caption row takes: its text and both paddings.
+priv fn bar_row_w(mut v: ui.View<bondcore.Action>, caption: str) -> f32 {
+    v.measure_text(caption, bar_font()) + 2.0 * BAR_PAD_X + 4.0
+}
+
+/// One top-bar button: a caption that sends one action, in the given ink.
+priv fn bar_button(mut v: ui.View<bondcore.Action>, st: GridStyles, key: str, caption: str, ink: ui.StyleId, move action: bondcore.Action) {
+    let row_w: f32 = bar_row_w(mut v, caption)
+    v.row(key, ui.Box {
+        w: .Fixed { pt: row_w },
+        h: .Fill,
+        pad: ui.Insets.xy(BAR_PAD_X, 0.0),
+        style: st.bar_button,
+        align: .Center,
+    }, |mut v| {
+        v.on_click(action)
+        v.text_box("${key}-label", caption, .Fill, .Fill, ink)
+    })
+}
+
+/// A top-bar caption that leads nowhere: the Back and Forward buttons with no history, and the
+/// crumbs around the current folder. It draws no hover and sends nothing.
+priv fn bar_quiet(mut v: ui.View<bondcore.Action>, key: str, caption: str, ink: ui.StyleId) {
+    let row_w: f32 = bar_row_w(mut v, caption)
+    v.row(key, ui.Box {
+        w: .Fixed { pt: row_w },
+        h: .Fill,
+        pad: ui.Insets.xy(BAR_PAD_X, 0.0),
+        align: .Center,
+    }, |mut v| {
+        v.text_box("${key}-label", caption, .Fill, .Fill, ink)
+    })
+}
+
+/// A choice that is on or off: accent when it is on, as Fondly's `toggle_button`.
+priv fn bar_toggle(mut v: ui.View<bondcore.Action>, st: GridStyles, key: str, caption: str, on: bool, move action: bondcore.Action) {
+    let ink: ui.StyleId = if on { st.bar_accent } else { st.bar_muted }
+    bar_button(mut v, st, key, caption, ink, move action)
+}
+
+/// What a press on `sort` does: the active sort flips its direction, any other applies its own.
+pub fn sort_press(current: bondcore.Sort, sort: bondcore.Sort) -> bondcore.Action {
+    if bondcore.key(current) == bondcore.key(sort) {
+        .SetSort(bondcore.flipped(current))
+    } else {
+        .SetSort(sort)
+    }
+}
+
+/// A sort choice: the active one is accent with its direction, as Fondly's `sort_button`.
+priv fn sort_button(mut v: ui.View<bondcore.Action>, st: GridStyles, key: str, sort: bondcore.Sort, current: bondcore.Sort) {
+    let active: bool = bondcore.key(current) == bondcore.key(sort)
+    let base: str = sort_label(bondcore.key(sort))
+    let marker: str = if bondcore.descending(current) { "▾" } else { "▴" }
+    let caption: str = if active { "${base}${marker}" } else { base }
+    let ink: ui.StyleId = if active { st.bar_accent } else { st.bar_muted }
+    bar_button(mut v, st, key, caption, ink, sort_press(current, sort))
+}
+
+/// The width the bar's fixed controls take, so the crumbs only draw what remains.
+priv fn bar_fixed_w(s: bondcore.State, mut v: ui.View<bondcore.Action>) -> f32 {
+    let rows: Vec<str> = Vec.new()
+    rows.push("‹")
+    rows.push("›")
+    rows.push("Up")
+    rows.push(count_label(s.entries.len()))
+    rows.push("Folders")
+    rows.push("New file")
+    rows.push("New folder")
+    rows.push("List")
+    rows.push("Grid")
+    let slider: f32 = if s.layout is bondcore.Layout.List {
+        rows.push("Thumbnails")
+        0.0
+    } else {
+        let marker: str = if bondcore.descending(s.sort) { "▾" } else { "▴" }
+        rows.push("${sort_label(bondcore.SortKey.Date)}${marker}")
+        rows.push("${sort_label(bondcore.SortKey.Name)}${marker}")
+        rows.push("${sort_label(bondcore.SortKey.Type)}${marker}")
+        rows.push("${sort_label(bondcore.SortKey.Size)}${marker}")
+        rows.push("−")
+        rows.push("+")
+        SLIDER_W
+    }
+    let w: f32 = slider
+    for row in rows {
+        w = w + bar_row_w(mut v, row)
+    }
+    w + BAR_GAP * rows.len().to_f32()
+}
+
+/// The clickable path: every folder from the root down, each going straight there, muted except
+/// the current one, with `›` between them. A path too long for the bar keeps the root, an
+/// ellipsis that goes to the nearest hidden folder, and as many folders as fit from the current
+/// one back.
+priv fn path_crumbs(s: bondcore.State, st: GridStyles, mut v: ui.View<bondcore.Action>) {
+    let parts: Vec<(str, str)> = crumb_parts(s.dir)
+    let n: u64 = parts.len()
+    let last: u64 = n - 1u64
+    if n == 1u64 {
+        bar_quiet(mut v, "crumb-0", parts[0u64].0, st.bar_text)
+        return
+    }
+    let sidebar: f32 = if s.sidebar { SIDEBAR_W } else { 0.0 }
+    let pane: f32 = std.f32.max(s.win.0 - sidebar, 1.0)
+    let budget: f32 = std.f32.max(pane - 2.0 * GRID_GAP - bar_fixed_w(s, mut v) - 8.0 * BAR_GAP, 0.0)
+    let root_w: f32 = bar_row_w(mut v, parts[0u64].0)
+    let sep_w: f32 = bar_row_w(mut v, "›")
+    let ell_w: f32 = bar_row_w(mut v, "…")
+    let comps: f32 = 0.0
+    for i in 1u64..n {
+        comps = comps + bar_row_w(mut v, parts[i].0)
+    }
+    let full_w: f32 = root_w + comps + sep_w * (n - 1u64).to_f32() + BAR_GAP * (2u64 * n - 2u64).to_f32()
+    if full_w <= budget {
+        for i in 0u64..n {
+            draw_crumb(parts, i, last, st, mut v)
+        }
+        return
+    }
+    // Too long: keep the root, an ellipsis, and the folders from the current one back.
+    let base: f32 = root_w + 2.0 * sep_w + ell_w + 4.0 * BAR_GAP
+    let tail: f32 = 0.0
+    let start: u64 = last
+    let i: u64 = last
+    while i > 0u64 {
+        let add: f32 = bar_row_w(mut v, parts[i].0) + if i < last { sep_w + BAR_GAP } else { 0.0 }
+        if start < last && base + tail + add > budget {
+            break
+        }
+        tail = tail + add
+        start = i
+        i = i - 1u64
+    }
+    bar_button(mut v, st, "crumb-0", parts[0u64].0, st.bar_muted, .Go(parts[0u64].1.clone()))
+    bar_quiet(mut v, "crumb-sep-root", "›", st.bar_muted)
+    bar_button(mut v, st, "crumb-gap", "…", st.bar_muted, .Go(parts[start - 1u64].1.clone()))
+    bar_quiet(mut v, "crumb-sep-gap", "›", st.bar_muted)
+    for i in start..n {
+        draw_crumb(parts, i, last, st, mut v)
+    }
+}
+
+/// One crumb: the current folder is a plain caption, an older one goes straight there, and a
+/// `›` follows unless it is the last.
+priv fn draw_crumb(parts: Vec<(str, str)>, i: u64, last: u64, st: GridStyles, mut v: ui.View<bondcore.Action>) {
+    let pair: (str, str) = parts[i]
+    let label: str = pair.0
+    let folder: str = pair.1
+    let current: bool = i == last
+    if current {
+        bar_quiet(mut v, "crumb-${i}", label, st.bar_text)
+    } else {
+        bar_button(mut v, st, "crumb-${i}", label, st.bar_muted, .Go(folder.clone()))
+        bar_quiet(mut v, "crumb-sep-${i}", "›", st.bar_muted)
+    }
+}
+
+/// The zoom slider: a track with a thumb snapped to the column count, as Fondly's
+/// `zoom_slider`. A drag picks the nearest of 1..=10 tiles across.
+priv fn zoom_slider(s: bondcore.State, st: GridStyles, mut v: ui.View<bondcore.Action>) {
+    let frac: f32 = match s.snap_cols {
+        .Some(cols) => slider_frac_of(cols),
+        .None => slider_frac(s.grid_w, s.cell),
+    }
+    let grid_w: f32 = s.grid_w
+    let cell: f32 = s.cell
+    let snap: Option<u64> = s.snap_cols
+    let track_top: f32 = (bar_inner_h() - SLIDER_TRACK_H) * 0.5
+    let thumb_top: f32 = (bar_inner_h() - THUMB) * 0.5
+    let thumb_x: f32 = frac * (SLIDER_W - THUMB)
+    v.stack("zoom-slider", ui.Box {
+        w: .Fixed { pt: SLIDER_W },
+        h: .Fill,
+        min_w: SLIDER_W,
+    }, |mut v| {
+        v.col("slider-track-layer", ui.Box {
+            w: .Fill,
+            h: .Fill,
+            gap: 0.0,
+        }, |mut v| {
+            v.spacer("slider-track-gap", .Fill, .Fixed { pt: track_top })
+            v.rect("slider-track", ui.Box {
+                w: .Fill,
+                h: .Fixed { pt: SLIDER_TRACK_H },
+                style: st.track,
+            })
+        })
+        v.col("slider-thumb-layer", ui.Box {
+            w: .Fill,
+            h: .Fill,
+            gap: 0.0,
+        }, |mut v| {
+            v.spacer("slider-thumb-gap-y", .Fill, .Fixed { pt: thumb_top })
+            v.row("slider-thumb-row", ui.Box {
+                w: .Fill,
+                h: .Fixed { pt: THUMB },
+            }, |mut v| {
+                v.spacer("slider-thumb-gap-x", .Fixed { pt: thumb_x }, .Fill)
+                v.rect("slider-thumb", ui.Box {
+                    w: .Fixed { pt: THUMB },
+                    h: .Fixed { pt: THUMB },
+                    style: st.thumb,
+                })
+            })
+        })
+    })
+    v.on_drag(|ev: ui.DragEvent| -> Option<bondcore.Action> {
+        match ev.kind {
+            .Start | .Move | .End => {
+                let cols: u64 = slider_cols(ui.DragEvent.ratio_x(ev))
+                let next: f32 = cell_for_cols(grid_w, cols)
+                if std.f32.abs(next - cell) > 0.5 || snap != .Some(cols) {
+                    .Some(.SetCell(next, cols))
+                } else {
+                    .None
+                }
+            },
+            .Cancel => .None,
+        }
+    })
+}
+
+/// The top bar: Back, Forward and Up, the path crumbs, the count, a fill, the Folders toggle,
+/// the New buttons, the layout switches and, under the grid, the four sorts and the zoom
+/// controls.
+priv fn top_bar(s: bondcore.State, st: GridStyles, mut v: ui.View<bondcore.Action>) {
+    let row_h: f32 = GRID_TOP_BAR_H - 1.0
+    let back_on: bool = s.history_at > 0u64
+    let forward_on: bool = s.history_at + 1u64 < s.history.len()
+    v.col("top-bar", ui.Box {
+        w: .Fill,
+        h: .Fixed { pt: GRID_TOP_BAR_H },
+        gap: 0.0,
+        style: st.bar,
+    }, |mut v| {
+        v.row("top-bar-row", ui.Box {
+            w: .Fill,
+            h: .Fixed { pt: row_h },
+            gap: BAR_GAP,
+            pad: ui.Insets.all(GRID_GAP),
+            align: .Center,
+        }, |mut v| {
+            if back_on {
+                bar_button(mut v, st, "nav-back", "‹", st.bar_text, .HistoryBack)
+            } else {
+                bar_quiet(mut v, "nav-back", "‹", st.bar_muted)
+            }
+            if forward_on {
+                bar_button(mut v, st, "nav-forward", "›", st.bar_text, .HistoryForward)
+            } else {
+                bar_quiet(mut v, "nav-forward", "›", st.bar_muted)
+            }
+            bar_button(mut v, st, "up", "Up", st.bar_text, .Parent)
+            path_crumbs(s, st, mut v)
+            bar_quiet(mut v, "top-count", count_label(s.entries.len()), st.bar_muted)
+            v.spacer("bar-fill", .Fill, .Fill)
+            bar_toggle(mut v, st, "toggle-folders", "Folders", s.show_folders, .ToggleFolders)
+            bar_button(mut v, st, "new-file", "New file", st.bar_text, .AskNew(.File))
+            bar_button(mut v, st, "new-folder", "New folder", st.bar_text, .AskNew(.Folder))
+            bar_toggle(mut v, st, "layout-list", "List", s.layout is bondcore.Layout.List, .SetLayout(.List))
+            bar_toggle(mut v, st, "layout-grid", "Grid", s.layout is bondcore.Layout.Grid, .SetLayout(.Grid))
+            match s.layout {
+                .List => bar_toggle(mut v, st, "toggle-thumbs", "Thumbnails", s.list_thumbs, .ToggleThumbs),
+                .Grid => {
+                    sort_button(mut v, st, "sort-date", bondcore.default_for(.Date), s.sort)
+                    sort_button(mut v, st, "sort-name", bondcore.default_for(.Name), s.sort)
+                    sort_button(mut v, st, "sort-type", bondcore.default_for(.Type), s.sort)
+                    sort_button(mut v, st, "sort-size", bondcore.default_for(.Size), s.sort)
+                    bar_button(mut v, st, "zoom-out", "−", st.bar_text, .ZoomOut)
+                    zoom_slider(s, st, mut v)
+                    bar_button(mut v, st, "zoom-in", "+", st.bar_text, .ZoomIn)
+                },
+            }
+        })
+        v.rect("top-bar-border", ui.Box {
+            w: .Fill,
+            h: .Fixed { pt: 1.0 },
+            style: st.bar_line,
+        })
+    })
+}
+
+// ---- tile input ------------------------------------------------------------------
+
+/// What a press on tile `index` means: Fondly's modifier press, Open on a second click, and the
+/// tile menu at the window point a right press happened on.
 pub fn tile_press(index: u64, move e: ui.InputEvent) -> ui.Reply<bondcore.Action> {
     match e.kind {
         .Down { button, clicks } => match button {
-            .Left => if clicks >= 2u32 { ui.Reply.Send(.Open) } else { ui.Reply.Send(.Select(index)) },
+            .Left => if clicks >= 2u32 {
+                ui.Reply.Send(.Open)
+            } else {
+                ui.Reply.Send(press_action(e.mods, index))
+            },
+            .Right => ui.Reply.Send(.OpenMenu(index, (e.rect.x + e.x, e.rect.y + e.y))),
+            .Middle => ui.Reply.Pass,
+        },
+        _ => ui.Reply.Pass,
+    }
+}
+
+/// The checkbox's press: a left press on the marked tile's box toggles that file's mark and
+/// consumes the press, so the tile's own selection press does not also fire.
+priv fn check_press(index: u64, move e: ui.InputEvent) -> ui.Reply<bondcore.Action> {
+    match e.kind {
+        .Down { button, .. } => match button {
+            .Left => ui.Reply.Send(.ToggleCheck(index)),
             _ => ui.Reply.Pass,
         },
         _ => ui.Reply.Pass,
     }
 }
 
-/// One tile: the pool's picture in the cell, or its flat background with the entry's name and
-/// kind label; its name under it when the cell is big enough; the mark badge; and the selection
-/// ring last, so the picture cannot cover it. A press selects it and a double press opens it.
+/// What dragging tile `index` to another app carries: `DragOut` once the pointer has travelled
+/// `START_TRAVEL`, as Fondly's drag-out gesture.
+priv fn tile_drag(index: u64, ev: ui.DragEvent) -> Option<bondcore.Action> {
+    match ev.kind {
+        .Move => if std.f32.hypot(ev.dx, ev.dy) >= START_TRAVEL {
+            .Some(.DragOut(index))
+        } else {
+            .None
+        },
+        .Start | .End | .Cancel => .None,
+    }
+}
+
+/// One tile: the pool's picture fitted inside the cell, a play badge on a video, the entry's
+/// label when there is no copy, its name under it when the cell is big enough, the soft ring and
+/// checkbox when it is marked, and the selection ring last, so the picture cannot cover it.
 priv fn draw_tile(s: bondcore.State, p: Pool, index: u64, st: GridStyles, mut v: ui.View<bondcore.Action>) {
     let e: bondcore.Entry = s.entries[index]
     let cell: f32 = s.cell
@@ -151,6 +643,10 @@ priv fn draw_tile(s: bondcore.State, p: Pool, index: u64, st: GridStyles, mut v:
     let px: f32 = cell * s.scale
     // The pool keys its copies by their copy key, the MD5 of the file's URI.
     let copy: str = bondcore.copy_key(e.path)
+    let art: (f32, f32) = match p.size(copy, px) {
+        .Some((w, h)) => fit_in_cell(w.to_f32(), h.to_f32(), cell),
+        .None => (cell, cell),
+    }
     let image: Option<ui.ImageId> = p.image(copy, px)
     let selected: bool = index == s.selected
     let marked: bool = s.marked.contains(e.path.clone())
@@ -163,17 +659,37 @@ priv fn draw_tile(s: bondcore.State, p: Pool, index: u64, st: GridStyles, mut v:
             h: .Fill,
             gap: 0.0,
         }, |mut v| {
-            v.col("art", ui.Box {
+            v.stack("art", ui.Box {
                 w: .Fill,
                 h: .Fixed { pt: cell },
                 style: st.art,
-                align: .Center,
-                justify: .Center,
             }, |mut v| {
-                match image {
-                    .Some(id) => v.image("pic", ui.Size { w: cell, h: cell }, id),
-                    // No copy on the GPU yet: the flat background says what the entry is.
-                    .None => v.text("kind", icon_label(e), st.label),
+                v.col("art-box", ui.Box {
+                    w: .Fill,
+                    h: .Fill,
+                    align: .Center,
+                    justify: .Center,
+                }, |mut v| {
+                    match image {
+                        .Some(id) => v.image("pic", ui.Size { w: art.0, h: art.1 }, id),
+                        // No copy on the GPU yet: the flat background says what the entry is.
+                        .None => v.text("kind", icon_label(e), st.label),
+                    }
+                })
+                if e.kind is bondcore.Kind.Video {
+                    v.col("play-layer", ui.Box {
+                        w: .Fill,
+                        h: .Fill,
+                        align: .Start,
+                        justify: .End,
+                        pad: ui.Insets.all(GRID_CHECK_INSET),
+                    }, |mut v| {
+                        v.rect("play", ui.Box {
+                            w: .Fixed { pt: GRID_PLAY },
+                            h: .Fixed { pt: GRID_PLAY },
+                            style: st.play,
+                        })
+                    })
                 }
             })
             if name_shown(cell) {
@@ -188,17 +704,24 @@ priv fn draw_tile(s: bondcore.State, p: Pool, index: u64, st: GridStyles, mut v:
             }
         })
         if marked {
-            v.col("badge", ui.Box {
+            v.rect("mark-ring", ui.Box {
+                w: .Fixed { pt: cell },
+                h: .Fixed { pt: height },
+                style: st.mark_ring,
+            })
+            v.col("check-layer", ui.Box {
                 w: .Fill,
                 h: .Fill,
-                align: .End,
+                align: .Start,
                 justify: .Start,
+                pad: ui.Insets.all(GRID_CHECK_INSET),
             }, |mut v| {
-                v.rect("mark", ui.Box {
-                    w: .Fixed { pt: GRID_BADGE },
-                    h: .Fixed { pt: GRID_BADGE },
-                    style: st.mark,
+                v.rect("check-slot", ui.Box {
+                    w: .Fixed { pt: GRID_CHECK },
+                    h: .Fixed { pt: GRID_CHECK },
+                    style: st.check,
                 })
+                v.on_input(|move ev| check_press(index, move ev))
             })
         }
         if selected {
@@ -209,53 +732,130 @@ priv fn draw_tile(s: bondcore.State, p: Pool, index: u64, st: GridStyles, mut v:
             })
         }
     })
+    v.on_drag(|ev: ui.DragEvent| -> Option<bondcore.Action> { tile_drag(index, ev) })
     v.on_input(|move e2| tile_press(index, move e2))
 }
 
-/// The grid: the rows on screen, each a run of tiles with the layout's gap between them.
+// ---- the grid and its drag box ---------------------------------------------------
+
+/// What a raw press on the grid's empty row area means, as `ui/select.rs`'s `on_drag`: Down
+/// starts the box from the pointer, Move moves its free corner, Up ends it and Cancel restores
+/// the marks. The point arrives padded by `GRID_GAP`, so it loses that once.
+priv fn grid_press(geo: bondcore.Geo, move e: ui.InputEvent) -> ui.Reply<bondcore.Action> {
+    let at: (f32, f32) = (e.x - GRID_GAP, e.y - GRID_GAP)
+    match e.kind {
+        .Down { button, .. } => match button {
+            .Left => ui.Reply.Send(.DragBoxBegin(at, e.mods.ctrl || e.mods.opt, geo)),
+            _ => ui.Reply.Pass,
+        },
+        .Move => ui.Reply.Send(.DragBoxTo(at)),
+        .Up { .. } => ui.Reply.Send(.DragBoxEnd(false)),
+        .Cancel => ui.Reply.Send(.DragBoxEnd(true)),
+        _ => ui.Reply.Pass,
+    }
+}
+
+/// The open drag box over the tiles: 1 pt accent at 0.6 alpha, no fill, placed from the box's
+/// corners with spacer offsets and clipped by the grid's own style.
+priv fn drag_box(s: bondcore.State, st: GridStyles, mut v: ui.View<bondcore.Action>) {
+    let part: bondcore.Marquee = match s.marquee.clone() {
+        .Some(part) => part,
+        .None => return,
+    }
+    let left: f32 = std.f32.min(part.from.0, part.to.0) + GRID_GAP
+    let top: f32 = std.f32.min(part.from.1, part.to.1) + GRID_GAP
+    let w: f32 = std.f32.abs(part.from.0 - part.to.0)
+    let h: f32 = std.f32.abs(part.from.1 - part.to.1)
+    v.col("drag-layer", ui.Box {
+        w: .Fill,
+        h: .Fill,
+        gap: 0.0,
+    }, |mut v| {
+        v.spacer("drag-gap-y", .Fill, .Fixed { pt: top })
+        v.row("drag-row", ui.Box {
+            w: .Fill,
+            h: .Fixed { pt: h },
+        }, |mut v| {
+            v.spacer("drag-gap-x", .Fixed { pt: left }, .Fill)
+            v.rect("drag-box", ui.Box {
+                w: .Fixed { pt: w },
+                h: .Fixed { pt: h },
+                style: st.drag_box,
+            })
+        })
+    })
+}
+
+/// The grid: the top bar, then the rows on screen, each a run of tiles with the layout's gap
+/// between them, under the drag box while one is open.
 pub fn grid_view(s: bondcore.State, p: Pool, mut v: ui.View<bondcore.Action>) {
     let st: GridStyles = grid_styles(mut v)
     let len: u64 = s.entries.len()
     let first: u64 = std.num.min(s.visible.0, len)
     let last: u64 = std.num.max(std.num.min(s.visible.1, len), first)
     let cols: u64 = std.num.max(s.cols, 1u64)
+    let geo: bondcore.Geo = bondcore.Geo {
+        cols: s.cols,
+        size: (s.cell, tile_h(s.cell)),
+        gap: GRID_GAP,
+        rows: false,
+    }
     let ground: ui.StyleId = st.ground
-    v.col("grid", ui.Box {
+    v.col("grid-screen", ui.Box {
         w: .Fill,
         h: .Fill,
         min_w: 0.0,
         min_h: 0.0,
-        gap: GRID_GAP,
-        pad: ui.Insets.all(GRID_GAP),
-        style: ground,
+        gap: 0.0,
     }, |mut v| {
-        if len == 0u64 {
-            v.row("grid-empty", ui.Box {
+        top_bar(s, st, mut v)
+        v.stack("grid", ui.Box {
+            w: .Fill,
+            h: .Fill,
+            min_w: 0.0,
+            min_h: 0.0,
+            style: ground,
+        }, |mut v| {
+            v.col("grid-rows", ui.Box {
                 w: .Fill,
                 h: .Fill,
-                align: .Center,
-                justify: .Center,
+                min_w: 0.0,
+                min_h: 0.0,
+                gap: GRID_GAP,
+                pad: ui.Insets.all(GRID_GAP),
+                style: ground,
             }, |mut v| {
-                v.text("grid-empty-label", "Empty folder", muted_style(mut v))
-            })
-        } else {
-            let row_start: u64 = first
-            while row_start < last {
-                let row_end: u64 = std.num.min(row_start + cols, last)
-                v.row("grid-row-${row_start}", ui.Box {
-                    w: .Fill,
-                    h: .Hug,
-                    gap: GRID_GAP,
-                    align: .Start,
-                    justify: .Start,
-                }, |mut v| {
-                    for i in row_start..row_end {
-                        draw_tile(s, p, i, st, mut v)
+                if len == 0u64 {
+                    v.row("grid-empty", ui.Box {
+                        w: .Fill,
+                        h: .Fill,
+                        align: .Center,
+                        justify: .Center,
+                    }, |mut v| {
+                        v.text("grid-empty-label", "Empty folder", muted_style(mut v))
+                    })
+                } else {
+                    let row_start: u64 = first
+                    while row_start < last {
+                        let row_end: u64 = std.num.min(row_start + cols, last)
+                        v.row("grid-row-${row_start}", ui.Box {
+                            w: .Fill,
+                            h: .Hug,
+                            gap: GRID_GAP,
+                            align: .Start,
+                            justify: .Start,
+                        }, |mut v| {
+                            for i in row_start..row_end {
+                                draw_tile(s, p, i, st, mut v)
+                            }
+                        })
+                        row_start = row_end
                     }
-                })
-                row_start = row_end
-            }
-        }
+                }
+            })
+            v.on_input(|move e| grid_press(geo, move e))
+            drag_box(s, st, mut v)
+        })
     })
 }
 
