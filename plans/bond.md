@@ -341,14 +341,14 @@ pub fn Store.m_file(s: Store, key: str) -> str
 pub fn Store.l_file(s: Store, key: str) -> Option<str>
 pub fn Store.read(s: Store, key: str, c: bondcore.Class) -> PoolReady
 pub fn Store.page(s: Store, key: str, c: bondcore.Class) -> PoolReady
-pub fn Store.build(s: Store, src: str) -> bool
+pub fn Store.build(s: Store, src: str, kind: bondcore.Kind) -> bool
 pub fn Pool.size(p: Pool, key: str, px: f32) -> Option<(u32, u32)>
 pub struct Loader
 pub fn Loader.new(store: Store) -> Loader
 pub fn Loader.share(l: Loader) -> Loader
 pub fn Loader.work(move l: Loader)
 pub fn Loader.want(mut l: Loader, job: PoolJob) needs { std.sys.Clock }
-pub fn Loader.build(mut l: Loader, src: str, now_ms: u64)
+pub fn Loader.build(mut l: Loader, src: str, kind: bondcore.Kind, now_ms: u64)
 pub fn Loader.pump(mut l: Loader) -> Vec<PoolReady>
 pub fn Loader.close(move l: Loader)
 ```
