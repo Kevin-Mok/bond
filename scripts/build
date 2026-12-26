@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# build: compile bond with Blood and install it as ~/.local/bin/bond.
+#
+# Bond is a Blood program: this is the one command that turns the checkout into a
+# runnable `bond` on PATH, the same shape as bmoi's `scripts/build`.
+#
+# usage: build [--dry-run] [-h|--help]
+#   --dry-run  show what would run; change nothing
+# Environment: BOND_DEST (install path, default ~/.local/bin/bond),
+#              BLOOD_CC (default: this repo's scripts/cc),
+#              BLOOD_TOOLCHAIN (default 0.0.22)
+# Exit: 0 installed, 1 build failed, 2 usage, 3 missing tool
+#
+# examples:
+#   scripts/build                  build and install
+#   scripts/build --dry-run        show the commands only
+set -euo pipefail
+
+usage() {
+  sed -n '2,18p' "$0" | sed 's/^# /  /; s/^#//'
+}
+die() { local code=$1; shift; printf 'error: %s\n' "$*" >&2; exit "$code"; }
+
+dry=0
+for a in "$@"; do
+  case "$a" in
+    -h|--help) usage; exit 0 ;;
+    --dry-run) dry=1 ;;
+    *) printf 'error: unknown option: %s\n' "$a" >&2; usage >&2; exit 2 ;;
+  esac
+done
+
+root=$(cd -- "$(dirname -- "$0")/.." && pwd)
+dest=${BOND_DEST:-$HOME/.local/bin/bond}
+export PATH="$HOME/.blood/bin:$PATH"
+export BLOOD_TOOLCHAIN="${BLOOD_TOOLCHAIN:-0.0.22}"
+export BLOOD_CC="${BLOOD_CC:-$root/scripts/cc}"
+
+command -v blood >/dev/null || die 3 'blood not found; install it under ~/.blood/bin (see bloodlang.dev)'
+[ -x "$BLOOD_CC" ] || die 3 "compiler wrapper not executable: $BLOOD_CC (set BLOOD_CC or install clang-19)"
+[ -d "$root/pkg" ] || [ -x "$root/scripts/vendor" ] || die 3 "no $root/pkg and no scripts/vendor to make it"
+
+if [ "$dry" -eq 1 ]; then
+  printf 'would run: scripts/vendor\n'
+  printf 'would run: blood build bond.main -o %s\n' "$dest"
+  exit 0
+fi
+
+mkdir -p "$(dirname -- "$dest")"
+tmp=$(mktemp "$dest.XXXXXX")
+trap 'rm -f "$tmp"' EXIT
+"$root/scripts/vendor" || die 1 'vendor failed; the installed bond is unchanged'
+(cd "$root" && blood build bond.main -o "$tmp") || die 1 'build failed; the installed bond is unchanged'
+chmod 755 "$tmp"
+mv -f "$tmp" "$dest"
+printf 'installed %s\n' "$dest"
