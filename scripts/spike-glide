@@ -20,7 +20,7 @@ esac
 cd "$(dirname "$0")/.."
 out=build/spike-glide
 mkdir -p "$out"
-export PATH="$HOME/.blood/bin:$PATH" BLOOD_CC="${BLOOD_CC:-$PWD/scripts/cc}"
+export PATH="$HOME/.blood/bin:$PATH" BLOOD_TOOLCHAIN="${BLOOD_TOOLCHAIN:-0.0.22}" BLOOD_CC="${BLOOD_CC:-$PWD/scripts/cc}"
 
 # 1. The spike app.
 blood build bond.spike_glide.main -o "$out/spike-glide"

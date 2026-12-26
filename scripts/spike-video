@@ -26,7 +26,7 @@ esac
 cd "$(dirname "$0")/.."
 out=build/spike-video
 mkdir -p "$out/shots"
-export PATH="$HOME/.blood/bin:$PATH" BLOOD_CC="${BLOOD_CC:-$PWD/scripts/cc}"
+export PATH="$HOME/.blood/bin:$PATH" BLOOD_TOOLCHAIN="${BLOOD_TOOLCHAIN:-0.0.22}" BLOOD_CC="${BLOOD_CC:-$PWD/scripts/cc}"
 fail() { echo "error: $1" >&2; exit 1; }
 say() { echo "$*"; }
 

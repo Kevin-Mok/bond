@@ -24,7 +24,7 @@ bad=$(git diff --name-only "main...$branch" | grep -vxF "$allowed" || true)
 "$tree/scripts/check" "$file" "$min" || no "done-check failed"
 [ $only -eq 0 ] || { echo "OK $card (not merged)"; exit 0; }
 git merge -q --ff-only "$branch"
-export PATH="$HOME/.blood/bin:$PATH" BLOOD_CC="$root/scripts/cc"
+export PATH="$HOME/.blood/bin:$PATH" BLOOD_TOOLCHAIN="${BLOOD_TOOLCHAIN:-0.0.22}" BLOOD_CC="$root/scripts/cc"
 scripts/vendor && blood check core native app && blood test core native app 2>&1 | tail -5 || no "MERGED, but the full tests fail on main"
 # Never delete the folder the caller stands in.
 case "$start/" in "$tree"/*) echo "kept $tree: you are in it" ;; *) git worktree remove "$tree" && git branch -qd "$branch" ;; esac

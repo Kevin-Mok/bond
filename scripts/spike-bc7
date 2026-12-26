@@ -6,7 +6,7 @@ case "${1:-}" in -h|--help) echo "usage: scripts/spike-bc7   (writes build/spike
 cd "$(dirname "$0")/.."
 out=build/spike-bc7
 mkdir -p "$out"
-export PATH="$HOME/.blood/bin:$PATH" BLOOD_CC="${BLOOD_CC:-$PWD/scripts/cc}"
+export PATH="$HOME/.blood/bin:$PATH" BLOOD_TOOLCHAIN="${BLOOD_TOOLCHAIN:-0.0.22}" BLOOD_CC="${BLOOD_CC:-$PWD/scripts/cc}"
 
 # 1. The fixture generator: one 2048 square striped picture and 600 128-page layers, both BC7
 #    with their whole mip chain, plus a single-thread speed measurement on 2.8 MP.

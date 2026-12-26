@@ -22,7 +22,7 @@ while [ $# -gt 0 ]; do
 done
 [ "$mode" = live ] || [ "$mode" = xvfb ] || { echo "error: bad mode $mode" >&2; exit 2; }
 cd "$(dirname "$0")/.."
-export PATH="$HOME/.blood/bin:$PATH" BLOOD_CC="${BLOOD_CC:-$PWD/scripts/cc}"
+export PATH="$HOME/.blood/bin:$PATH" BLOOD_TOOLCHAIN="${BLOOD_TOOLCHAIN:-0.0.22}" BLOOD_CC="${BLOOD_CC:-$PWD/scripts/cc}"
 work=build/readme-capture
 mkdir -p "$work" "$(dirname "$out")"
 blood build bond.spike_bc7.main -o "$work/spike-bc7" >/dev/null

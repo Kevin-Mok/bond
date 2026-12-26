@@ -43,7 +43,7 @@ prompt=$(sed "s/{{CARD}}/$card/g" prompts/bond-card.md)
 [ -z "$note" ] || prompt="$prompt
 
 Previous attempt failed: $note"
-export PATH="$HOME/.blood/bin:$PATH"
+export PATH="$HOME/.blood/bin:$PATH" BLOOD_TOOLCHAIN="${BLOOD_TOOLCHAIN:-0.0.22}"
 set +e
 ( cd "$root/$tree" && opencode run -m "$MODEL" "$prompt" ) 2>&1 | tee "$log"
 rc=${PIPESTATUS[0]}
