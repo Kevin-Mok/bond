@@ -237,6 +237,26 @@ test "a_stale_copy_is_rebuilt" {
     }
 }
 
+// With no sharp root, a sharp-class job answers an empty read at once: the pool marks the copy
+// failed instead of keeping a handed slot that no file will ever fill.
+test "a_sharp_read_without_a_root_answers_empty" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Fixed } {
+        let d: std.r#test.TempDir = std.r#test.TempDir.with_prefix("no-sharp")?
+        defer std.r#test.TempDir.close_quiet(move d)
+        let root: str = std.r#test.TempDir.path(d)
+        let l: Loader = Loader.new(Store.new(root.clone(), .None))
+        let key: str = bondcore.copy_key("/tmp/no-sharp.jpg")
+        l.want(PoolJob { key: key.clone(), class: bondcore.Class.K1 })
+        let got: Vec<PoolReady> = l.pump()
+        assert got.len() == 1u64
+        let r: PoolReady = got[0u64]
+        assert loader_empty(r)
+        assert r.key == key
+        assert r.class == bondcore.Class.K1
+        l.close()
+    }
+}
+
 // One real read through the worker forks, drained well inside five seconds.
 test "want_then_pump_delivers_the_read" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, bondnative.BondSys, std.sys.Clock.Fixed, std.tasks.PoolTasks } {

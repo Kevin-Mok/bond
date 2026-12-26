@@ -294,7 +294,11 @@ pub fn Loader.want(mut l: Loader, job: PoolJob) needs { std.sys.Clock } {
                 }
                 st.reads.push(ReadJob { key: key.clone(), class: c, path: file })
             },
-            .None => {},
+            .None => {
+                // No file holds this class: answer an empty read now, so the pool marks the
+                // copy failed instead of keeping a handed slot forever.
+                st.done.push(empty_ready(key.clone(), c))
+            },
         }
     })
     loader_wake(l)
