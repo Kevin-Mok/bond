@@ -591,6 +591,13 @@ priv fn top_bar(s: bondcore.State, st: GridStyles, mut v: ui.View<bondcore.Actio
 
 // ---- tile input ------------------------------------------------------------------
 
+/// The top bar on its own, so the app can mount it above the list as well as the grid: the
+/// layout is the app's to choose, and the bar is the only way back to the grid.
+pub fn grid_bar(s: bondcore.State, mut v: ui.View<bondcore.Action>) {
+    let st: GridStyles = grid_styles(mut v)
+    top_bar(s, st, mut v)
+}
+
 /// What a press on tile `index` means: Fondly's modifier press, Open on a second click, and the
 /// tile menu at the window point a right press happened on.
 pub fn tile_press(index: u64, move e: ui.InputEvent) -> ui.Reply<bondcore.Action> {
@@ -709,6 +716,10 @@ priv fn draw_tile(s: bondcore.State, p: Pool, index: u64, st: GridStyles, mut v:
                 h: .Fixed { pt: height },
                 style: st.mark_ring,
             })
+        }
+        // Fondly's checkbox exists only where more than one file may be marked; in a single
+        // picker `ToggleCheck` selects, so a box there would lie.
+        if marked && bondcore.pick_multi(s) {
             v.col("check-layer", ui.Box {
                 w: .Fill,
                 h: .Fill,
@@ -808,7 +819,6 @@ pub fn grid_view(s: bondcore.State, p: Pool, mut v: ui.View<bondcore.Action>) {
         min_h: 0.0,
         gap: 0.0,
     }, |mut v| {
-        top_bar(s, st, mut v)
         v.stack("grid", ui.Box {
             w: .Fill,
             h: .Fill,

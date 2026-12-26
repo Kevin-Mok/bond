@@ -460,6 +460,7 @@ pub fn app_view(s: bondcore.State, p: Pool, mut v: ui.View<bondcore.Action>) nee
                     min_h: 0.0,
                     gap: 0.0,
                 }, |mut v| {
+                    grid_bar(s, mut v)
                     match s.layout {
                         .Grid => grid_view(s, p, mut v),
                         .List => list_view(s, p, mut v),
