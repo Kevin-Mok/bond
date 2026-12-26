@@ -1,0 +1,157 @@
+#!/usr/bin/env bash
+# perm-test: build a permanent mixed folder of synthetic photos and videos so a
+# run of Bond can be judged with both kinds side by side, one tile apart.
+#
+# The videos are `scripts/video-fixtures` clips renamed to interleave with the
+# photos by name and by modification time, so Name and Date sorts both show
+# photo, video, photo, video. Each video is two solid halves, so the frame at
+# its midpoint has a known colour; `MANIFEST.txt` in the folder records which.
+#
+# usage: perm-test [DIR] [options]
+#   DIR           folder to build (default: /tmp/bond-perm-test)
+#   --json        print one JSON object (files, paths, run command)
+#   --dry-run     print what would be written, write nothing
+#   --keep-work   keep the video-fixtures work dir for inspection
+#   -h, --help    this text
+# exits: 0 ok, 2 bad usage or missing tool, 3 ffmpeg or video-fixtures failed
+#
+# examples:
+#   scripts/perm-test                      build /tmp/bond-perm-test
+#   scripts/perm-test /tmp/bond-mixed      another folder
+#   build/bond /tmp/bond-perm-test         browse it in Bond
+set -uo pipefail
+
+prog=$(basename "$0")
+dir=/tmp/bond-perm-test
+json=0
+dry=0
+keep=0
+
+usage() { sed -n '2,22p' "$0" | sed 's/^# /  /; s/^#//'; }
+die() { local code=$1; shift; printf '%s: %s\n' "$prog" "$*" >&2; exit "$code"; }
+need() { command -v "$1" >/dev/null 2>&1 || die 2 "missing $1; install $2"; }
+
+case "${1:-}" in -h|--help) usage; exit 0 ;; esac
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --json) json=1 ;;
+    --dry-run) dry=1 ;;
+    --keep-work) keep=1 ;;
+    -h|--help) usage; exit 0 ;;
+    -*) die 2 "unknown flag $1 (try --help)" ;;
+    *) [ "$dir" = /tmp/bond-perm-test ] || die 2 "one folder only, got $1"
+       dir=$1 ;;
+  esac
+  shift
+done
+
+need ffmpeg "ffmpeg"
+[ "$dir" = /tmp ] && die 2 "refusing to write into /tmp itself"
+root=$(cd -- "$(dirname -- "$0")/.." && pwd)
+fixtures="$root/scripts/video-fixtures"
+[ -x "$fixtures" ] || die 2 "missing $fixtures"
+
+# name | w | h | mtime (newest first) | kind
+photos=(
+  "01-photo-3x2.jpg|960|640|100|photo"
+  "03-photo-portrait.jpg|480|720|98|photo"
+  "05-photo-square.jpg|512|512|96|photo"
+  "07-photo-tiny.jpg|64|64|94|photo"
+  "09-photo-wide.jpg|1200|200|92|photo"
+)
+# source fixture | target name | mtime
+videos=(
+  "half-red-green.mp4|02-video-half-green.mp4|99"
+  "half-odd-size.mp4|04-video-half-yellow.mp4|97"
+  "half-portrait.mp4|06-video-half-black.mp4|95"
+  "half-tiny.mp4|08-video-half-cyan.mp4|93"
+  "half-one-keyframe.mp4|10-video-one-keyframe.mp4|91"
+)
+
+make_photo() {
+  local name=$1 w=$2 h=$3 mtime=$4
+  ffmpeg -y -v error -f lavfi -i "testsrc2=size=${w}x${h}:rate=1" -frames:v 1 \
+    -q:v 3 "$dir/$name" 2>/dev/null || die 3 "ffmpeg failed on $name"
+  touch -d "@$((1700000000 + mtime * 60))" "$dir/$name"
+}
+
+stamp() { touch -d "@$((1700000000 + $2 * 60))" "$1"; }
+
+build() {
+  local spec name w h mtime src target next
+  if [ -d "$dir" ]; then
+    # Remove only what this script writes; a foreign file is a stop, not a delete.
+    find "$dir" -maxdepth 1 -type f \( -name '*-photo-*' -o -name '*-video-*' \
+      -o -name 'expected' \) -exec rm -rf {} + 2>/dev/null
+    find "$dir" -maxdepth 1 -type f \( -name 'MANIFEST.txt' \) -delete
+  else
+    if [ $dry -eq 0 ]; then mkdir -p "$dir" || die 3 "cannot create $dir"; fi
+  fi
+  [ $dry -eq 1 ] && { printf 'would write %s (5 photos, 5 videos, MANIFEST.txt)\n' "$dir"; return 0; }
+
+  for spec in "${photos[@]}"; do
+    IFS='|' read -r name w h mtime next <<<"$spec"
+    make_photo "$name" "$w" "$h" "$mtime"
+  done
+
+  local work="$dir/.work"
+  rm -rf "$work"
+  "$fixtures" "$work" >/dev/null 2>&1 || die 3 "video-fixtures failed in $work"
+  for spec in "${videos[@]}"; do
+    IFS='|' read -r src target next <<<"$spec"
+    [ -s "$work/$src" ] || die 3 "video-fixtures did not write $src"
+    cp "$work/$src" "$dir/$target" || die 3 "cannot copy $src"
+    stamp "$dir/$target" "$next"
+  done
+  # The expected thumbnails live in a subfolder, so they never interleave as tiles:
+  # a checker compares them against what Bond draws.
+  rm -rf "$dir/expected"
+  mkdir -p "$dir/expected" || die 3 "cannot create $dir/expected"
+  for spec in "${videos[@]}"; do
+    IFS='|' read -r src target next <<<"$spec"
+    local png="${src%.mp4}.mid.png"
+    [ -f "$work/$png" ] && cp "$work/$png" "$dir/expected/${target%.mp4}.png"
+  done
+  [ $keep -eq 1 ] || rm -rf "$work"
+  write_manifest
+  printf '%s: built %s (%s files)\n' "$prog" "$dir" "$(find "$dir" -maxdepth 1 -type f | wc -l)" >&2
+}
+
+write_manifest() {
+  {
+    printf 'perm-test folder: %s\n' "$dir"
+    printf 'Built by scripts/perm-test; safe to delete and rebuild.\n\n'
+    printf 'Photos are ffmpeg testsrc2 stills at 3:2, portrait, square, 64 px and very wide.\n'
+    printf 'Videos are two solid halves; the expected midpoint is the second colour.\n'
+    printf 'Sort by Name or by Date and the kinds alternate, because names and mtimes do.\n\n'
+    for spec in "${videos[@]}"; do
+      IFS='|' read -r src target next <<<"$spec"
+      printf 'VIDEO %-30s midpoint: %s (see expected/%s.png)\n' "$target" "$(mid_of "$src")" "${target%.mp4}"
+    done
+    for spec in "${photos[@]}"; do
+      IFS='|' read -r name w h mtime next <<<"$spec"
+      printf 'PHOTO %-30s %sx%s\n' "$name" "$w" "$h"
+    done
+  } >"$dir/MANIFEST.txt"
+  # Oldest mtime, so a Date sort leaves the manifest past the media.
+  touch -d "@$((1700000000 + 60 * 80))" "$dir/MANIFEST.txt"
+}
+
+mid_of() {
+  case "$1" in
+    half-red-green.mp4) printf 'green' ;;
+    half-one-keyframe.mp4) printf 'green' ;;
+    half-odd-size.mp4) printf 'yellow' ;;
+    half-portrait.mp4) printf 'black' ;;
+    half-tiny.mp4) printf 'cyan' ;;
+    *) printf 'unknown' ;;
+  esac
+}
+
+build
+if [ $dry -eq 1 ]; then exit 0; fi
+if [ $json -eq 1 ]; then
+  printf '{"dir":"%s","files":%s,"run":"build/bond %s"}\n' \
+    "$dir" "$(find "$dir" -maxdepth 1 -type f | wc -l)" "$dir"
+fi
+ls -1 "$dir"
