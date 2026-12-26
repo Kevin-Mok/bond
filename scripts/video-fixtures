@@ -157,6 +157,7 @@ run_checks() {
     check_one "$name" "$w" "$h" "$secs" "$c1" "$c2" "$keys" || failed=$((failed + 1))
   done
   # The broken fixture must fail to extract; a frame here means the deck lies.
+  rm -f "$dir/broken.mid.png"
   if extract_mid broken >/dev/null 2>&1 && [ -s "$dir/broken.mid.png" ]; then
     printf 'FAIL broken: a truncated video produced a frame\n'
     failed=$((failed + 1))
@@ -187,6 +188,7 @@ if [ $json -eq 1 ]; then
   done
   printf ']}\n'
   # The truncated fixture must not yield a frame; a frame here means the deck lies.
+  rm -f "$dir/broken.mid.png"
   if extract_mid broken >/dev/null 2>&1 && [ -s "$dir/broken.mid.png" ]; then
     bad=1
   fi
